@@ -784,16 +784,26 @@ static int capture_buffer_bind(struct v4l2r_context *ctx,
 	 * export produced, and would keep showing that never-written
 	 * memory if the decode went to a fresh MMAP buffer. In that case
 	 * run the queue in DMABUF mode and decode into the exported memory.
+	 *
+	 * Start in DMABUF mode for an imported first target too. Chromium
+	 * imports its own frames after it re-creates a decoder and then also
+	 * hands in surfaces it exported before their first decode, which an
+	 * MMAP queue cannot take (issue #112). The imported surface gets a
+	 * backing from the decoder itself; EndPicture copies the frame into
+	 * the client memory.
 	 * The format converter chain has its own backing rules, keep MMAP
 	 * there.
 	 */
 	if (!ctx->capture_memory) {
-		if (!ctx->conv && surface->backing) {
+		if (!ctx->conv && (surface->backing || surface->import)) {
 			ctx->capture_memory = V4L2_MEMORY_DMABUF;
 			v4l2r_diag(ctx, V4L2R_DIAG_LEVEL_INFO, V4L2R_DIAG_INFO,
 				   "capture-memory", 0,
+				   surface->backing ?
 				   "surface 0x%08x was exported before its first "
-				   "decode; decoding into client-exported dma-bufs",
+				   "decode; decoding into client-exported dma-bufs" :
+				   "surface 0x%08x is imported; decoding into "
+				   "dma-bufs so later exported surfaces fit",
 				   surface->id);
 		} else {
 			ctx->capture_memory = V4L2_MEMORY_MMAP;
@@ -1566,8 +1576,21 @@ VAStatus v4l2r_EndPicture(VADriverContextP va_ctx, VAContextID context_id)
 		pthread_mutex_unlock(&ctx->mutex);
 	}
 
+	struct v4l2r_surface *target = ctx->pic.target;
+
 	ctx->in_picture = false;
 	ctx->pic = (struct v4l2r_picture){0};
+
+	/*
+	 * An imported surface shows client memory that no decode writes.
+	 * Clients do not sync such a surface before they use it (Chromium
+	 * outputs it right away), so finish the decode and copy it now.
+	 */
+	if (status == VA_STATUS_SUCCESS && target && target->import) {
+		status = v4l2r_surface_ready(target);
+		if (status == VA_STATUS_SUCCESS)
+			status = v4l2r_surface_import_copy(drv, target);
+	}
 
 	return status;
 }

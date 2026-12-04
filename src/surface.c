@@ -18,12 +18,226 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <linux/dma-buf.h>
 #include <linux/videodev2.h>
 
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
 #include "v4l2_request.h"
+
+static void import_free(struct v4l2r_surface_import *import)
+{
+	if (!import)
+		return;
+	for (unsigned int i = 0; i < import->nb_objects; i++) {
+		if (import->map[i])
+			munmap(import->map[i], import->size[i]);
+		if (import->fd[i] >= 0)
+			close(import->fd[i]);
+	}
+	free(import);
+}
+
+/* The size of a dma-buf, or the client's value when the fd cannot seek. */
+static size_t import_object_size(int fd, size_t client_size)
+{
+	off_t end = lseek(fd, 0, SEEK_END);
+
+	return end > 0 ? (size_t)end : client_size;
+}
+
+/* Both planes must fit their objects at the surface size. */
+static bool import_layout_valid(const struct v4l2r_surface_import *import)
+{
+	uint64_t rows[2] = {import->height, (import->height + 1u) / 2};
+	uint64_t row_bytes = ((uint64_t)import->width + 1) / 2 * 2;
+
+	for (unsigned int p = 0; p < 2; p++) {
+		unsigned int object = import->object[p];
+		uint64_t bytes = p ? row_bytes : import->width;
+
+		if (object >= import->nb_objects || import->pitch[p] < bytes ||
+		    import->offset[p] + (rows[p] - 1) * import->pitch[p] + bytes >
+			    import->size[object])
+			return false;
+	}
+	return true;
+}
+
+/*
+ * Take a DRM PRIME NV12 import for surface number `index` of a
+ * vaCreateSurfaces2() call. Chromium imports its own frames this way after
+ * it re-creates a decoder. Linear layouts only; fds are duplicated.
+ */
+static VAStatus import_create(uint32_t memory, const void *descriptor,
+			      unsigned int index, unsigned int width,
+			      unsigned int height,
+			      struct v4l2r_surface_import **out)
+{
+	struct v4l2r_surface_import *import = calloc(1, sizeof(*import));
+	int fds[4] = {-1, -1, -1, -1};
+	size_t sizes[4] = {0};
+
+	if (!import)
+		return VA_STATUS_ERROR_ALLOCATION_FAILED;
+	for (unsigned int i = 0; i < 4; i++)
+		import->fd[i] = -1;
+	import->width = width;
+	import->height = height;
+
+	if (memory == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME) {
+		const VASurfaceAttribExternalBuffers *buffers = descriptor;
+
+		if (buffers->pixel_format != VA_FOURCC_NV12 ||
+		    buffers->num_planes != 2 || !buffers->buffers ||
+		    index >= buffers->num_buffers ||
+		    buffers->width < width || buffers->height < height)
+			goto unsupported;
+		import->nb_objects = 1;
+		fds[0] = (int)buffers->buffers[index];
+		sizes[0] = buffers->data_size;
+		for (unsigned int p = 0; p < 2; p++) {
+			import->object[p] = 0;
+			import->offset[p] = buffers->offsets[p];
+			import->pitch[p] = buffers->pitches[p];
+		}
+	} else {
+		const VADRMPRIMESurfaceDescriptor *prime = descriptor;
+		unsigned int layer_plane[2][2] = {{0, 0}, {0, 1}};
+
+		/* One descriptor describes one surface. */
+		if (index || prime->fourcc != VA_FOURCC_NV12 ||
+		    !prime->num_objects || prime->num_objects > 2 ||
+		    prime->width < width || prime->height < height)
+			goto unsupported;
+		if (prime->num_layers == 1 && prime->layers[0].num_planes == 2) {
+			/* One NV12 layer with Y and UV planes. */
+		} else if (prime->num_layers == 2 &&
+			   prime->layers[0].num_planes == 1 &&
+			   prime->layers[1].num_planes == 1) {
+			/* Separate R8 and GR88 layers. */
+			layer_plane[1][0] = 1;
+			layer_plane[1][1] = 0;
+		} else {
+			goto unsupported;
+		}
+		import->nb_objects = prime->num_objects;
+		for (unsigned int i = 0; i < prime->num_objects; i++) {
+			if (prime->objects[i].drm_format_modifier != DRM_FORMAT_MOD_LINEAR)
+				goto unsupported;
+			fds[i] = prime->objects[i].fd;
+			sizes[i] = prime->objects[i].size;
+		}
+		for (unsigned int p = 0; p < 2; p++) {
+			unsigned int layer = layer_plane[p][0], plane = layer_plane[p][1];
+
+			import->object[p] = prime->layers[layer].object_index[plane];
+			import->offset[p] = prime->layers[layer].offset[plane];
+			import->pitch[p] = prime->layers[layer].pitch[plane];
+		}
+	}
+
+	for (unsigned int i = 0; i < import->nb_objects; i++) {
+		if (fds[i] < 0)
+			goto unsupported;
+		import->fd[i] = fcntl(fds[i], F_DUPFD_CLOEXEC, 0);
+		if (import->fd[i] < 0) {
+			import_free(import);
+			return VA_STATUS_ERROR_ALLOCATION_FAILED;
+		}
+		import->size[i] = import_object_size(import->fd[i], sizes[i]);
+	}
+	if (!import_layout_valid(import))
+		goto unsupported;
+
+	*out = import;
+	return VA_STATUS_SUCCESS;
+
+unsupported:
+	import_free(import);
+	return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+}
+
+static void import_sync(const struct v4l2r_surface_import *import, uint64_t flags)
+{
+	for (unsigned int i = 0; i < import->nb_objects; i++) {
+		struct dma_buf_sync sync = {.flags = flags | DMA_BUF_SYNC_WRITE};
+
+		while (ioctl(import->fd[i], DMA_BUF_IOCTL_SYNC, &sync) < 0 &&
+		       (errno == EINTR || errno == EAGAIN))
+			;
+	}
+}
+
+VAStatus v4l2r_surface_import_copy(struct v4l2r_driver *drv,
+				   struct v4l2r_surface *surface)
+{
+	struct v4l2r_surface_import *import = surface->import;
+	struct v4l2r_frame_view view;
+	VAStatus status;
+
+	if (!import)
+		return VA_STATUS_SUCCESS;
+
+	status = v4l2r_surface_view(drv, surface, true, &view);
+	if (status != VA_STATUS_SUCCESS)
+		return status;
+	if (!view.info || !view.info->linear ||
+	    view.info->va_fourcc != VA_FOURCC_NV12 ||
+	    view.nb_planes < 1 || view.nb_planes > 2)
+		return VA_STATUS_ERROR_OPERATION_FAILED;
+
+	for (unsigned int i = 0; i < import->nb_objects; i++) {
+		if (import->map[i])
+			continue;
+		void *addr = mmap(NULL, import->size[i], PROT_READ | PROT_WRITE,
+				  MAP_SHARED, import->fd[i], 0);
+		if (addr == MAP_FAILED)
+			return VA_STATUS_ERROR_OPERATION_FAILED;
+		import->map[i] = addr;
+	}
+
+	unsigned int width = surface->width, height = surface->height;
+	if (width > view.width)
+		width = view.width;
+	if (height > view.height)
+		height = view.height;
+	if (width > import->width)
+		width = import->width;
+	if (height > import->height)
+		height = import->height;
+
+	size_t rows[2] = {height, (height + 1u) / 2};
+	size_t row_bytes[2] = {width, ((size_t)width + 1) / 2 * 2};
+	size_t source_offset[2] = {0, view.nb_planes == 1 ?
+		(size_t)view.pitch * view.height : 0};
+
+	for (unsigned int p = 0; p < 2; p++) {
+		unsigned int plane = p && view.nb_planes == 2 ? 1 : 0;
+
+		if (!view.map[plane] || row_bytes[p] > view.pitch ||
+		    source_offset[p] + (rows[p] - 1) * view.pitch + row_bytes[p] >
+			    view.plane_size[plane])
+			return VA_STATUS_ERROR_OPERATION_FAILED;
+	}
+
+	import_sync(import, DMA_BUF_SYNC_START);
+	for (unsigned int p = 0; p < 2; p++) {
+		unsigned int plane = p && view.nb_planes == 2 ? 1 : 0;
+		const uint8_t *from = (const uint8_t *)view.map[plane] + source_offset[p];
+		uint8_t *to = (uint8_t *)import->map[import->object[p]] + import->offset[p];
+
+		for (size_t y = 0; y < rows[p]; y++) {
+			memcpy(to, from, row_bytes[p]);
+			from += view.pitch;
+			to += import->pitch[p];
+		}
+	}
+	import_sync(import, DMA_BUF_SYNC_END);
+
+	return VA_STATUS_SUCCESS;
+}
 
 VAStatus v4l2r_CreateSurfaces2(VADriverContextP va_ctx, unsigned int format,
 			       unsigned int width, unsigned int height,
@@ -34,6 +248,9 @@ VAStatus v4l2r_CreateSurfaces2(VADriverContextP va_ctx, unsigned int format,
 	V4L2R_OVERLAP_UNLOCKED();
 	struct v4l2r_driver *drv = v4l2r_driver(va_ctx);
 	uint32_t fourcc = 0;
+	uint32_t memory = VA_SURFACE_ATTRIB_MEM_TYPE_VA;
+	const void *external = NULL;
+	VAStatus status = VA_STATUS_ERROR_ALLOCATION_FAILED;
 	unsigned int i;
 
 	if (!width || !height || width > 65536 || height > 65536 ||
@@ -49,7 +266,33 @@ VAStatus v4l2r_CreateSurfaces2(VADriverContextP va_ctx, unsigned int format,
 			if (fourcc != VA_FOURCC_NV12 && fourcc != VA_FOURCC_P010)
 				return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
 		}
+		if (attrib_list[i].type == VASurfaceAttribMemoryType &&
+		    (attrib_list[i].flags & VA_SURFACE_ATTRIB_SETTABLE)) {
+			if (attrib_list[i].value.type != VAGenericValueTypeInteger)
+				return VA_STATUS_ERROR_INVALID_PARAMETER;
+			memory = attrib_list[i].value.value.i;
+			if (memory != VA_SURFACE_ATTRIB_MEM_TYPE_VA &&
+			    memory != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME &&
+			    memory != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2)
+				return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+		}
+		if (attrib_list[i].type == VASurfaceAttribExternalBufferDescriptor &&
+		    (attrib_list[i].flags & VA_SURFACE_ATTRIB_SETTABLE)) {
+			if (attrib_list[i].value.type != VAGenericValueTypePointer ||
+			    !attrib_list[i].value.value.p)
+				return VA_STATUS_ERROR_INVALID_PARAMETER;
+			external = attrib_list[i].value.value.p;
+		}
 	}
+
+	/* Imports are 8-bit 4:2:0 NV12 with a descriptor; driver memory has none. */
+	if ((memory == VA_SURFACE_ATTRIB_MEM_TYPE_VA) != !external)
+		return memory == VA_SURFACE_ATTRIB_MEM_TYPE_VA ?
+			VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE :
+			VA_STATUS_ERROR_INVALID_PARAMETER;
+	if (external && (format != VA_RT_FORMAT_YUV420 ||
+			 (fourcc && fourcc != VA_FOURCC_NV12)))
+		return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
 
 	for (i = 0; i < num_surfaces; i++) {
 		struct v4l2r_surface *surface;
@@ -70,6 +313,17 @@ VAStatus v4l2r_CreateSurfaces2(VADriverContextP va_ctx, unsigned int format,
 		surface->capture_index = -1;
 		surface->status = VASurfaceReady;
 
+		if (external) {
+			status = import_create(memory, external, i, width, height,
+					       &surface->import);
+			if (status != VA_STATUS_SUCCESS) {
+				pthread_mutex_lock(&drv->mutex);
+				v4l2r_handles_free(&drv->surfaces, id);
+				pthread_mutex_unlock(&drv->mutex);
+				goto fail;
+			}
+		}
+
 		surfaces[i] = id;
 	}
 
@@ -77,10 +331,15 @@ VAStatus v4l2r_CreateSurfaces2(VADriverContextP va_ctx, unsigned int format,
 
 fail:
 	pthread_mutex_lock(&drv->mutex);
-	while (i--)
+	while (i--) {
+		struct v4l2r_surface *surface = V4L2R_SURFACE(drv, surfaces[i]);
+
+		if (surface)
+			import_free(surface->import);
 		v4l2r_handles_free(&drv->surfaces, surfaces[i]);
+	}
 	pthread_mutex_unlock(&drv->mutex);
-	return VA_STATUS_ERROR_ALLOCATION_FAILED;
+	return status;
 }
 
 VAStatus v4l2r_CreateSurfaces(VADriverContextP va_ctx, int width, int height,
@@ -151,6 +410,8 @@ VAStatus v4l2r_DestroySurfaces(VADriverContextP va_ctx, VASurfaceID *surface_lis
 						      surface->capture_index);
 
 		v4l2r_surface_free_backing(surface);
+		import_free(surface->import);
+		surface->import = NULL;
 
 		pthread_mutex_lock(&drv->mutex);
 		v4l2r_handles_free(&drv->surfaces, surface_list[i]);
@@ -275,6 +536,7 @@ VAStatus v4l2r_QuerySurfaceAttributes(VADriverContextP va_ctx, VAConfigID config
 	attrib_list[i].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
 	attrib_list[i].value.type = VAGenericValueTypeInteger;
 	attrib_list[i].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+				       VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME |
 				       VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
 	i++;
 
