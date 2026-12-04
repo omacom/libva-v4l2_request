@@ -3,11 +3,19 @@
  * Companion to docs/HEVC_RANGE_EXTENSIONS.md: every range-extension, 12-bit,
  * non-4:2:0 or unequal-depth request must be refused in userspace before a
  * V4L2 control is built, and the Main/Main10 4:2:0 paths must be unchanged. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* memfd_create */
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
+#include <va/va_drmcommon.h>
+#include <drm_fourcc.h>
 #define v4l2r_codec_hevc v4l2r_test_codec_hevc
 #include "../src/codec_hevc.c"
 
@@ -293,6 +301,86 @@ static void picture(void)
     assert(!ioctls);
 }
 
+static unsigned int open_fds(void)
+{
+    unsigned int count = 0;
+    for (int fd = 0; fd < 1024; fd++)
+        count += fcntl(fd, F_GETFD) >= 0;
+    return count;
+}
+
+/* DRM PRIME NV12 imports keep their own fd; bad layouts are refused. */
+static void import(void)
+{
+    int fd = memfd_create("nv12", MFD_CLOEXEC);
+    assert(fd >= 0 && !ftruncate(fd, 64 * 64 * 3 / 2));
+    uintptr_t handle = (uintptr_t)fd;
+    VASurfaceAttribExternalBuffers buffers = {
+        .pixel_format = VA_FOURCC_NV12, .width = 64, .height = 64,
+        .data_size = 64 * 64 * 3 / 2, .num_planes = 2,
+        .pitches = {64, 64}, .offsets = {0, 64 * 64},
+        .buffers = &handle, .num_buffers = 1,
+    };
+    VASurfaceAttrib attribs[2] = {
+        {.type = VASurfaceAttribMemoryType, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+         .value = {.type = VAGenericValueTypeInteger,
+                   .value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME}},
+        {.type = VASurfaceAttribExternalBufferDescriptor,
+         .flags = VA_SURFACE_ATTRIB_SETTABLE,
+         .value = {.type = VAGenericValueTypePointer, .value.p = &buffers}},
+    };
+    VASurfaceID sid = VA_INVALID_ID;
+    unsigned int iter = 0;
+
+    driver_init(false);
+    unsigned int baseline = open_fds();
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, attribs, 2) ==
+           VA_STATUS_SUCCESS);
+    struct v4l2r_surface *surface = V4L2R_SURFACE(&drv, sid);
+    assert(surface && surface->import && surface->import->fd[0] != fd &&
+           surface->import->offset[1] == 64 * 64 && surface->import->pitch[0] == 64);
+    assert(open_fds() == baseline + 1);
+    assert(v4l2r_DestroySurfaces(&va, &sid, 1) == VA_STATUS_SUCCESS);
+    assert(open_fds() == baseline);
+
+    /* The UV plane must fit the buffer. */
+    buffers.offsets[1] = 64 * 64 + 1;
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, attribs, 2) ==
+           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
+    buffers.offsets[1] = 64 * 64;
+    /* NV12 only, and a memory type needs its descriptor. */
+    buffers.pixel_format = VA_FOURCC_P010;
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, attribs, 2) ==
+           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
+    buffers.pixel_format = VA_FOURCC_NV12;
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, attribs, 1) ==
+           VA_STATUS_ERROR_INVALID_PARAMETER);
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, &attribs[1], 1) ==
+           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
+
+    /* DRM PRIME 2: one linear NV12 layer. */
+    VADRMPRIMESurfaceDescriptor prime = {
+        .fourcc = VA_FOURCC_NV12, .width = 64, .height = 64, .num_objects = 1,
+        .objects = {{.fd = fd, .size = 64 * 64 * 3 / 2,
+                     .drm_format_modifier = DRM_FORMAT_MOD_LINEAR}},
+        .num_layers = 1,
+        .layers = {{.drm_format = DRM_FORMAT_NV12, .num_planes = 2,
+                    .object_index = {0, 0}, .offset = {0, 64 * 64}, .pitch = {64, 64}}},
+    };
+    attribs[0].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
+    attribs[1].value.value.p = &prime;
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, attribs, 2) ==
+           VA_STATUS_SUCCESS);
+    assert(v4l2r_DestroySurfaces(&va, &sid, 1) == VA_STATUS_SUCCESS);
+    prime.objects[0].drm_format_modifier = DRM_FORMAT_MOD_INVALID;
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1, attribs, 2) ==
+           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
+    assert(open_fds() == baseline);
+    assert(!v4l2r_handles_next(&drv.surfaces, &iter, NULL));
+    driver_destroy();
+    close(fd);
+}
+
 int main(int argc, char **argv)
 {
     struct rlimit core = {0, 0};
@@ -301,6 +389,8 @@ int main(int argc, char **argv)
         profiles();
     else if (!strcmp(argv[1], "picture"))
         picture();
+    else if (!strcmp(argv[1], "import"))
+        import();
     else
         return 1;
     return 0;

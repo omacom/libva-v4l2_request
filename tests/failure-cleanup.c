@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#include <linux/dma-buf.h>
 #include <linux/media.h>
 #include <va/va_drmcommon.h>
 #include "v4l2_request.h"
@@ -302,6 +303,7 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     }
     if (request == MEDIA_IOC_REQUEST_ALLOC) { *(int *)arg = new_fd(REQUEST); return 0; }
     if (request == VIDIOC_EXPBUF) { ((struct v4l2_exportbuffer *)arg)->fd = new_fd(DMABUF); return 0; }
+    if (request == DMA_BUF_IOCTL_SYNC) { assert(fds[i].kind == DMABUF); return 0; }
     if (request == VIDIOC_QUERY_EXT_CTRL) { ((struct v4l2_query_ext_ctrl *)arg)->default_value = 1; return 0; }
     if (request == VIDIOC_QBUF) {
         struct v4l2_buffer *b = arg;
@@ -836,6 +838,30 @@ static void sweep(const char *name)
     for (unsigned int n = 1; n <= count; n++) sweep_run(name, n);
     printf("SWEEP %s: %u operation-index failures; recovery and resource balance verified\n", name, count);
 }
+/* An imported linear NV12 surface: a 128-byte pitch and a UV plane at a
+ * 256-byte gap after Y, unlike the model decoder's 64-byte layout. */
+static VASurfaceID imported_surface(int client)
+{
+    uintptr_t handle = (uintptr_t)client;
+    VASurfaceAttribExternalBuffers buffers = {
+        .pixel_format = VA_FOURCC_NV12, .width = 64, .height = 64,
+        .data_size = 128 * 64 + 256 + 128 * 32, .num_planes = 2,
+        .pitches = {128, 128}, .offsets = {0, 128 * 64 + 256},
+        .buffers = &handle, .num_buffers = 1,
+    };
+    VASurfaceAttrib attribs[2] = {
+        {.type = VASurfaceAttribMemoryType, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+         .value = {.type = VAGenericValueTypeInteger,
+                   .value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME}},
+        {.type = VASurfaceAttribExternalBufferDescriptor,
+         .flags = VA_SURFACE_ATTRIB_SETTABLE,
+         .value = {.type = VAGenericValueTypePointer, .value.p = &buffers}},
+    };
+    VASurfaceID sid;
+    assert(v4l2r_CreateSurfaces2(&va, VA_RT_FORMAT_YUV420, 64, 64, &sid, 1,
+                                 attribs, 2) == VA_STATUS_SUCCESS);
+    return sid;
+}
 int main(int argc, char **argv)
 {
     struct rlimit core = {0, 0}; assert(!setrlimit(RLIMIT_CORE, &core));
@@ -971,6 +997,51 @@ int main(int argc, char **argv)
         inject(VIDIOC_EXPBUF, -1, 1, EIO);
         v4l2r_convert_kick(ctx, 0); assert(injected == 1);
         failed_surface(sid);
+    } else if (!strcmp(test, "import-copy")) {
+        /* An imported NV12 buffer gets the finished frame at EndPicture, in
+         * its own pitch and UV offset. The model decoder writes no pixels, so
+         * the test seeds the decode memory after a first decode maps it. */
+        int client = new_fd(DMABUF);
+        VASurfaceID imported = imported_surface(client);
+        struct v4l2r_surface *surface = V4L2R_SURFACE(drv, imported);
+        assert(picture(id, imported) == VA_STATUS_SUCCESS);
+        assert(ctx->capture_memory == V4L2_MEMORY_DMABUF);
+        struct v4l2r_frame_view view;
+        assert(v4l2r_surface_view(drv, surface, true, &view) == VA_STATUS_SUCCESS);
+        assert(view.nb_planes == 1 && view.pitch == 64 && view.height == 64);
+        for (unsigned int row = 0; row < 96; row++)
+            memset((uint8_t *)view.map[0] + row * view.pitch, (int)row + 1, view.pitch);
+        assert(picture(id, imported) == VA_STATUS_SUCCESS);
+        const uint8_t *copy = surface->import->map[0];
+        for (unsigned int row = 0; row < 64; row++) {
+            assert(copy[row * 128] == row + 1 && copy[row * 128 + 63] == row + 1);
+            assert(copy[row * 128 + 64] == 0);
+        }
+        for (unsigned int row = 0; row < 32; row++)
+            assert(copy[128 * 64 + 256 + row * 128] == 64 + row + 1 &&
+                   copy[128 * 64 + 256 + row * 128 + 63] == 64 + row + 1);
+        assert(table.vaDestroySurfaces(&va, &imported, 1) == VA_STATUS_SUCCESS);
+        close(client);
+    } else if (!strcmp(test, "import-late-export")) {
+        /* Chromium's order after it re-creates a decoder: the first target is
+         * imported, a later one was exported before its first decode. */
+        int client = new_fd(DMABUF);
+        VASurfaceID imported = imported_surface(client);
+        VADRMPRIMESurfaceDescriptor desc;
+        VASurfaceID late = surface();
+        assert(picture(id, imported) == VA_STATUS_SUCCESS);
+        assert(table.vaSyncSurface(&va, imported) == VA_STATUS_SUCCESS);
+        assert(table.vaExportSurfaceHandle(&va, late,
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2, 0, &desc) == VA_STATUS_SUCCESS);
+        assert(picture(id, late) == VA_STATUS_SUCCESS);
+        assert(table.vaSyncSurface(&va, late) == VA_STATUS_SUCCESS);
+        close_export(&desc);
+        assert(table.vaDestroySurfaces(&va, &imported, 1) == VA_STATUS_SUCCESS);
+        close(client);
+    } else if (!strcmp(test, "plain-first-memory")) {
+        /* A first target that was neither exported nor imported keeps MMAP. */
+        assert(picture(id, sid) == VA_STATUS_SUCCESS);
+        assert(ctx->capture_memory == V4L2_MEMORY_MMAP);
     } else { assert(!"unknown case"); }
     teardown(); return 0;
 }
