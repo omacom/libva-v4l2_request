@@ -1078,6 +1078,7 @@ static void driver_setup(void)
     /* No format converter: keeps every surface on the decode path. */
     drv.converter_probed = true;
     drv.has_converter = false;
+    drv.encoder_probed = true;
     va_ctx.pDriverData = &drv;
     v4l2r_lock_surface_api(&table);
 }

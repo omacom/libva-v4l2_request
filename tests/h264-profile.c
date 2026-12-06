@@ -74,7 +74,7 @@ int main(void)
     reject = VIDIOC_S_FMT;
     assert(!v4l2r_probe_h264_10bit(123, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE));
 
-    struct v4l2r_driver drv = {.nb_decoders = 1, .converter_probed = true};
+    struct v4l2r_driver drv = {.nb_decoders = 1, .converter_probed = true, .encoder_probed = true};
     struct VADriverContext va = {.pDriverData = &drv};
     drv.decoders[0].pixelformats[0] = V4L2_PIX_FMT_H264_SLICE;
     drv.decoders[0].nb_pixelformats = 1;
