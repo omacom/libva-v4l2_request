@@ -4,6 +4,8 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,6 +31,8 @@ static struct submission log_[MAX_SUBMISSIONS];
 static unsigned int log_count;
 static unsigned int requests_queued;
 static bool fail_set_controls;
+static unsigned int streamoff_count;
+static unsigned char *decoded;
 
 static unsigned int fifo_out[64], fifo_out_head, fifo_out_tail;
 static unsigned int fifo_cap[64], fifo_cap_head, fifo_cap_tail;
@@ -99,12 +103,19 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
         } else {
             if (fifo_cap_head == fifo_cap_tail) { errno = EAGAIN; return -1; }
             b->index = fifo_cap[fifo_cap_head++ % 64];
+            if (decoded) {
+                assert(!streamoff_count && b->index == 0);
+                memset(decoded, 0x8d, 64 * 96);
+            }
         }
         b->flags = 0;
         return 0;
     }
-    if (request == VIDIOC_STREAMOFF)
+    if (request == VIDIOC_STREAMOFF) {
+        assert(fifo_cap_head == fifo_cap_tail);
+        streamoff_count++;
         return 0;
+    }
     fprintf(stderr, "unexpected ioctl %#lx\n", request);
     abort();
 }
@@ -192,7 +203,8 @@ static void setup(void)
 
 static void teardown(void)
 {
-    av1_uninit(ctx);
+    if (ctx)
+        av1_uninit(ctx);
     v4l2r_handles_destroy(&drv.contexts);
     v4l2r_handles_destroy(&drv.buffers);
     v4l2r_handles_destroy(&drv.images);
@@ -251,6 +263,75 @@ static VAStatus assemble(void)
     ctx->in_picture = false;
     ctx->pic = (struct v4l2r_picture){0};
     return status;
+}
+
+/* Exercise DestroyContext through the AV1 queue, not just the flush hook.
+ * Use private mappings and file descriptors owned by the context so
+ * teardown can release them as it does on a real device. */
+static void deferred_teardown(bool fail)
+{
+    struct v4l2r_surface *target = V4L2R_SURFACE(&drv, sid[0]);
+    struct v4l2r_surface *unfinished = V4L2R_SURFACE(&drv, sid[1]);
+    struct v4l2r_capture_buffer *cap = &ctx->captures[0];
+
+    ctx->codec_priv = calloc(1, sizeof(codec));
+    assert(ctx->codec_priv);
+    ctx->video_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    assert(ctx->video_fd >= 0);
+    for (unsigned int i = 0; i < V4L2R_OUTPUT_BUFFERS; i++) {
+        struct v4l2r_output_buffer *out = &ctx->output[i];
+
+        out->request_fd = dup(ctx->video_fd);
+        assert(out->request_fd >= 0);
+        out->addr = mmap(NULL, out->size, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert(out->addr != MAP_FAILED);
+    }
+    for (unsigned int i = 0; i < NB_SURFACES; i++)
+        v4l2r_context_release_capture(ctx, i);
+    cap->dmabuf_fd[0] = memfd_create("av1-result", MFD_CLOEXEC);
+    assert(cap->dmabuf_fd[0] >= 0);
+    assert(!ftruncate(cap->dmabuf_fd[0], cap->plane_size[0]));
+    cap->map[0] = mmap(NULL, cap->plane_size[0], PROT_READ | PROT_WRITE,
+                       MAP_SHARED, cap->dmabuf_fd[0], 0);
+    assert(cap->map[0] != MAP_FAILED);
+    decoded = cap->map[0];
+    memset(decoded, 0x42, 64 * 96);
+
+    ctx->streaming = !fail;
+    picture(0, 0, 0);
+    assert(assemble() == VA_STATUS_SUCCESS);
+    assert(target->status == VASurfaceRendering && target->capture_index < 0);
+    assert(!requests_queued && !log_count);
+    if (fail) {
+        fail_set_controls = true;
+        assert(v4l2r_SyncSurface(&va, sid[0]) == VA_STATUS_ERROR_OPERATION_FAILED);
+        fail_set_controls = false;
+        assert(v4l2r_SyncSurface(&va, sid[0]) == VA_STATUS_ERROR_OPERATION_FAILED);
+        assert(target->status == VASurfaceReady);
+    }
+    /* An incomplete second picture must neither replace nor flush the first. */
+    assert(v4l2r_picture_begin(ctx, unfinished) == VA_STATUS_SUCCESS);
+    unfinished->status = VASurfaceRendering;
+    ctx->in_picture = true;
+    assert(v4l2r_DestroyContext(&va, cid) == VA_STATUS_SUCCESS);
+    assert(!target->ctx && !unfinished->ctx);
+    assert(v4l2r_SyncSurface(&va, sid[1]) == VA_STATUS_ERROR_OPERATION_FAILED);
+    assert(v4l2r_SyncSurface(&va, sid[0]) ==
+           (fail ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS));
+    if (fail) {
+        assert(!requests_queued && !log_count && !target->backing);
+        assert(!streamoff_count);
+    } else {
+        assert(log_count == 1 && requests_queued == 1);
+        assert(fifo_cap_head == 1 && streamoff_count == 2);
+        assert(target->backing && target->backing->map[0] == decoded);
+        for (unsigned int i = 0; i < 64 * 96; i++)
+            assert(decoded[i] == 0x8d);
+    }
+    assert(v4l2r_DestroySurfaces(&va, sid, NB_SURFACES) == VA_STATUS_SUCCESS);
+    ctx = NULL;
+    decoded = NULL;
 }
 
 static const struct v4l2_ctrl_av1_frame *frame(unsigned int n)
@@ -398,6 +479,14 @@ int main(int argc, char **argv)
         assert(!unsetenv("LIBVA_V4L2_TRACE"));
     assert(dup2(fileno(sink), STDERR_FILENO) == STDERR_FILENO);
     setup();
+    if (!strcmp(argv[1], "deferred-destroy") || !strcmp(argv[1], "deferred-failure")) {
+        deferred_teardown(!strcmp(argv[1], "deferred-failure"));
+        teardown();
+        log_reset();
+        fclose(sink);
+        printf("PASS %s trace=%s deferred frame lifecycle\n", argv[1], argv[2]);
+        return 0;
+    }
     if (!strncmp(argv[1], "required-", 9) || !strcmp(argv[1], "primary-bounds") ||
         !strcmp(argv[1], "slot-bounds") || !strcmp(argv[1], "valid-primary") ||
         !strcmp(argv[1], "key-default") || !strcmp(argv[1], "intra-default") ||
