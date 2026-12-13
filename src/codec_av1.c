@@ -818,6 +818,17 @@ static VAStatus av1_submit_pending(struct v4l2r_context *ctx, uint8_t refresh)
 	saved = ctx->pic;
 	ctx->pic = codec->pend_pic;
 	status = v4l2r_decode(ctx, controls, count, true, true);
+	/* Initial controls can fail before the target has a CAPTURE buffer.
+	 * The pending picture is already consumed, so later syncs must see
+	 * the error on the surface even after its context is destroyed. */
+	if (status != VA_STATUS_SUCCESS && ctx->pic.target) {
+		struct v4l2r_surface *target = ctx->pic.target;
+
+		if (target->decode_status == VA_STATUS_SUCCESS)
+			target->decode_status = status;
+		if (target->capture_index < 0)
+			target->status = VASurfaceReady;
+	}
 	av1_trace_pending(ctx, status);
 	ctx->pic = saved;
 
