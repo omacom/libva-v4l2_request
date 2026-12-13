@@ -31,7 +31,7 @@ static struct submission log_[MAX_SUBMISSIONS];
 static unsigned int log_count;
 static unsigned int requests_queued;
 static bool fail_set_controls;
-static unsigned int streamoff_count;
+static unsigned int streamon_count, streamoff_count;
 static unsigned char *decoded;
 
 static unsigned int fifo_out[64], fifo_out_head, fifo_out_tail;
@@ -109,6 +109,20 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
             }
         }
         b->flags = 0;
+        return 0;
+    }
+    /* First-frame stream start: one NV12 CAPTURE format, then both queues. */
+    if (request == VIDIOC_ENUM_FMT) {
+        struct v4l2_fmtdesc *f = arg;
+        if (f->index) { errno = EINVAL; return -1; }
+        f->pixelformat = V4L2_PIX_FMT_NV12;
+        return 0;
+    }
+    if (request == VIDIOC_S_FMT || request == VIDIOC_G_FMT || request == VIDIOC_CREATE_BUFS)
+        return 0;
+    if (request == VIDIOC_STREAMON) {
+        assert(!requests_queued && !streamoff_count);
+        streamon_count++;
         return 0;
     }
     if (request == VIDIOC_STREAMOFF) {
@@ -268,7 +282,7 @@ static VAStatus assemble(void)
 /* Exercise DestroyContext through the AV1 queue, not just the flush hook.
  * Use private mappings and file descriptors owned by the context so
  * teardown can release them as it does on a real device. */
-static void deferred_teardown(bool fail)
+static void deferred_teardown(bool streaming, bool fail)
 {
     struct v4l2r_surface *target = V4L2R_SURFACE(&drv, sid[0]);
     struct v4l2r_surface *unfinished = V4L2R_SURFACE(&drv, sid[1]);
@@ -298,7 +312,7 @@ static void deferred_teardown(bool fail)
     decoded = cap->map[0];
     memset(decoded, 0x42, 64 * 96);
 
-    ctx->streaming = !fail;
+    ctx->streaming = streaming;
     picture(0, 0, 0);
     assert(assemble() == VA_STATUS_SUCCESS);
     assert(target->status == VASurfaceRendering && target->capture_index < 0);
@@ -319,11 +333,15 @@ static void deferred_teardown(bool fail)
     assert(v4l2r_SyncSurface(&va, sid[1]) == VA_STATUS_ERROR_OPERATION_FAILED);
     assert(v4l2r_SyncSurface(&va, sid[0]) ==
            (fail ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS));
+    /* A first frame starts both queues itself; a failed one starts neither. */
+    assert(streamon_count == (streaming || fail ? 0 : 2));
     if (fail) {
         assert(!requests_queued && !log_count && !target->backing);
         assert(!streamoff_count);
     } else {
-        assert(log_count == 1 && requests_queued == 1);
+        /* A first frame also sets the initial controls, outside a request. */
+        assert(log_count == (streaming ? 1u : 2u) && requests_queued == 1);
+        assert(streaming || log_[0].request_fd < 0);
         assert(fifo_cap_head == 1 && streamoff_count == 2);
         assert(target->backing && target->backing->map[0] == decoded);
         for (unsigned int i = 0; i < 64 * 96; i++)
@@ -479,8 +497,10 @@ int main(int argc, char **argv)
         assert(!unsetenv("LIBVA_V4L2_TRACE"));
     assert(dup2(fileno(sink), STDERR_FILENO) == STDERR_FILENO);
     setup();
-    if (!strcmp(argv[1], "deferred-destroy") || !strcmp(argv[1], "deferred-failure")) {
-        deferred_teardown(!strcmp(argv[1], "deferred-failure"));
+    if (!strcmp(argv[1], "deferred-destroy") || !strcmp(argv[1], "deferred-first") ||
+        !strcmp(argv[1], "deferred-failure")) {
+        deferred_teardown(!strcmp(argv[1], "deferred-destroy"),
+                          !strcmp(argv[1], "deferred-failure"));
         teardown();
         log_reset();
         fclose(sink);
