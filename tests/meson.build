@@ -291,7 +291,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, unsigned long n) { (void)d; (void)n
 endif
 
 
-if conf.get('HAVE_V4L2_PIX_FMT_P010') == 1 and (conf.get('HAVE_V4L2_CTRL_H264') == 1 or conf.get('HAVE_V4L2_CTRL_HEVC') == 1)
+if conf.get('HAVE_V4L2_PIX_FMT_P010') == 1 and (conf.get('HAVE_V4L2_CTRL_H264') == 1 or conf.get('HAVE_V4L2_CTRL_HEVC') == 1 or conf.get('HAVE_V4L2_CTRL_VP9') == 1 or conf.get('HAVE_V4L2_CTRL_AV1') == 1)
   surface_probe = executable('surface-probe', 'surface-probe.c', driver_sources,
     c_args: ['-UNDEBUG'],
     include_directories: [root_inc, include_directories('../src')],
