@@ -865,9 +865,14 @@ int main(int argc, char **argv)
         armed = false; failed_surface(sid);
         if (!strcmp(test, "capture-queue")) {
             /* An idle request can be reinitialized. Exercise a full ring
-             * twice: without release the stranded OUTPUT slot times out. */
+             * twice: without release the stranded OUTPUT slot times out.
+             * Each picture is synced, so one ring of surfaces is cycled
+             * twice and the model's 32 CAPTURE indices are not outgrown. */
+            VASurfaceID ring[V4L2R_OUTPUT_BUFFERS];
+            for (unsigned int n = 0; n < V4L2R_OUTPUT_BUFFERS; n++)
+                ring[n] = surface();
             for (unsigned int n = 0; n < 2 * V4L2R_OUTPUT_BUFFERS; n++) {
-                VASurfaceID next = surface();
+                VASurfaceID next = ring[n % V4L2R_OUTPUT_BUFFERS];
                 assert(picture(id, next) == VA_STATUS_SUCCESS);
                 assert(table.vaSyncSurface(&va, next) == VA_STATUS_SUCCESS);
             }
@@ -962,6 +967,28 @@ int main(int argc, char **argv)
         }
         assert(model_ns < UINT64_C(3000000000));
         dequeue_blocked = fast_clock = false;
+    } else if (!strcmp(test, "output-ring")) {
+        /* All 16 OUTPUT bitstream buffers stay simultaneously in flight while
+         * dequeue is stalled, then the 17th picture wraps and reuses slot 0. */
+        assert(V4L2R_OUTPUT_BUFFERS == 16);
+        VASurfaceID ring[V4L2R_OUTPUT_BUFFERS];
+        ring[0] = sid;
+        for (unsigned int n = 1; n < V4L2R_OUTPUT_BUFFERS; n++)
+            ring[n] = surface();
+        dequeue_blocked = true;
+        for (unsigned int n = 0; n < V4L2R_OUTPUT_BUFFERS; n++) {
+            assert(picture(id, ring[n]) == VA_STATUS_SUCCESS);
+            assert(ctx->submitted == n + 1 && ctx->completed == 0);
+        }
+        uint32_t full = (1u << V4L2R_OUTPUT_BUFFERS) - 1u;
+        assert(ctx->queued_output == full && ctx->queued_request == full);
+        assert(ctx->next_output == 0);
+        dequeue_blocked = false;
+        assert(picture(id, ring[0]) == VA_STATUS_SUCCESS);
+        assert(ctx->submitted == V4L2R_OUTPUT_BUFFERS + 1);
+        for (unsigned int n = 0; n < V4L2R_OUTPUT_BUFFERS; n++)
+            assert(table.vaSyncSurface(&va, ring[n]) == VA_STATUS_SUCCESS);
+        assert(ctx->completed == ctx->submitted);
     } else if (!strcmp(test, "converter-export-error")) {
         assert(picture(id, sid) == VA_STATUS_SUCCESS);
         assert(table.vaSyncSurface(&va, sid) == VA_STATUS_SUCCESS);

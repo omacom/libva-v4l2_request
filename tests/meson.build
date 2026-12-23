@@ -39,7 +39,7 @@ foreach case : ['control', 'capture-queue', 'request-queue', 'dequeue-error', 'p
                 'dequeue-index', 'converter-index', 'converter-source-index',
                 'converter-stale-ready', 'converter-eintr', 'converter-eagain',
                 'converter-source-eagain', 'sweep-export-probes', 'sweep-vpp-stride',
-                'rollback-error', 'poll-interrupt-deadline']
+                'rollback-error', 'poll-interrupt-deadline', 'output-ring']
   test('failure-' + case, failure_cleanup, args: [case], timeout: 15)
 endforeach
 foreach case : ['normal', 'early-export', 'held-image']
