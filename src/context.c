@@ -336,7 +336,7 @@ static int output_buffer_setup(struct v4l2r_context *ctx,
 	}
 
 	/* The queued_output/queued_request bitmasks track buffers by index. */
-	if (buffers.index >= 32) {
+	if (buffers.index >= V4L2R_MAX_OUTPUT_BUFFERS) {
 		v4l2r_diag(ctx, V4L2R_DIAG_LEVEL_ERROR, V4L2R_DIAG_ALLOCATION,
 			   "output-alloc", -ENOSPC,
 			   "OUTPUT buffer index %u exceeds the tracked range",
@@ -401,17 +401,20 @@ static int output_buffer_setup(struct v4l2r_context *ctx,
 
 /*
  * Replace an OUTPUT buffer whose bitstream ran out of room with a larger
- * one, preserving the data staged so far. V4L2 cannot free individual
- * buffers, so the replaced one stays allocated (but idle) until the
- * context is destroyed; sizes double, so this happens at most a few times
- * per context and lets the initial allocation stay far below the raw
- * frame size.
+ * one, preserving the data staged so far. When the queue advertises
+ * VIDIOC_REMOVE_BUFS, remove the replaced idle buffer so its kernel slot and
+ * memory are reclaimed immediately; otherwise it stays allocated (but idle)
+ * until the context is destroyed, and the 64-bit bitmask tracks up to
+ * V4L2R_MAX_OUTPUT_BUFFERS total indices. Sizes double, so this happens at
+ * most a few times per context and lets the initial allocation stay far below
+ * the raw frame size.
  */
 int v4l2r_output_buffer_grow(struct v4l2r_context *ctx,
 			     struct v4l2r_output_buffer *output,
 			     size_t min_size)
 {
 	struct v4l2r_output_buffer grown = { .request_fd = -1 };
+	uint32_t old_index = output->index;
 	uint32_t size = output->size;
 	int ret;
 
@@ -434,10 +437,22 @@ int v4l2r_output_buffer_grow(struct v4l2r_context *ctx,
 	 * before the picture started - but its request may still be marked in
 	 * flight; forget it along with the buffer. */
 	pthread_mutex_lock(&ctx->mutex);
-	ctx->queued_request &= ~(1u << output->index);
+	ctx->queued_request &= ~(UINT64_C(1) << old_index);
 	output_buffer_cleanup(ctx, output);
 	*output = grown;
 	pthread_mutex_unlock(&ctx->mutex);
+
+#if defined(VIDIOC_REMOVE_BUFS) && defined(V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS)
+	if (ctx->output_capabilities & V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS) {
+		struct v4l2_remove_buffers remove = {
+			.index = old_index,
+			.count = 1,
+			.type = ctx->output_format.type,
+		};
+
+		(void)ioctl(ctx->video_fd, VIDIOC_REMOVE_BUFS, &remove);
+	}
+#endif
 
 	v4l2r_diag(ctx, V4L2R_DIAG_LEVEL_INFO, V4L2R_DIAG_INFO, "output-grow", 0,
 		   "grew OUTPUT buffer to %u bytes", grown.size);

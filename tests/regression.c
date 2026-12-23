@@ -232,8 +232,14 @@ int main(int argc, char **argv)
         output_available = 1;
         output_index = 9;
         ctx.output[0].index = output_index;
-        ctx.queued_output = 1u << output_index;
+        ctx.queued_output = UINT64_C(1) << output_index;
         poll_ready = 0;
+        assert(v4l2r_picture_begin(&ctx, surface) == VA_STATUS_SUCCESS);
+        assert(ctx.queued_output == 0);
+        output_available = 1;
+        output_index = 40;
+        ctx.output[ctx.next_output].index = output_index;
+        ctx.queued_output = UINT64_C(1) << output_index;
         assert(v4l2r_picture_begin(&ctx, surface) == VA_STATUS_SUCCESS);
         assert(ctx.queued_output == 0);
     } else if (!strcmp(argv[1], "request-timeout")) {

@@ -62,6 +62,11 @@ static inline uint64_t v4l2r_now_ns(void)
 
 /* Number of OUTPUT (bitstream) buffers in the per-context circular queue. */
 #define V4L2R_OUTPUT_BUFFERS		16
+/* Largest OUTPUT buffer count we can track in the queued bitmasks. Keeping
+ * headroom up to the 64-bit bitmask leaves 48 replacement slots for
+ * v4l2r_output_buffer_grow() across the 16 ring slots on kernels without
+ * VIDIOC_REMOVE_BUFS. */
+#define V4L2R_MAX_OUTPUT_BUFFERS	64
 /* Largest CAPTURE buffer count we can track in the queued bitmask. With a
  * per-frame buffer pool the count reaches roughly the client's live surface
  * count plus the pipeline depth, so keep headroom up to the 64-bit bitmask. */
@@ -424,8 +429,8 @@ struct v4l2r_context {
 
 	struct v4l2r_output_buffer output[V4L2R_OUTPUT_BUFFERS];
 	uint8_t next_output;
-	uint32_t queued_output;
-	uint32_t queued_request;
+	uint64_t queued_output;
+	uint64_t queued_request;
 	uint64_t queued_capture;
 	/* Monotonic CAPTURE queue/dequeue counters (one per decoded frame).
 	 * A CAPTURE dequeue signals the decode - and thus all of that frame's

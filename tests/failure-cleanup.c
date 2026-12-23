@@ -24,7 +24,7 @@ static struct {
     bool live;
     unsigned int generation;
     unsigned int outputs, captures;
-    uint32_t output_queued, output_ready;
+    uint64_t output_allocated, output_queued, output_ready;
     uint64_t capture_queued, capture_ready;
     int request_output, request_video;
     bool request_done;
@@ -34,6 +34,11 @@ static struct { void *ptr; size_t size; } maps[LIMIT], heaps[LIMIT];
 static unsigned int fd_count, op, fail_at, injected, queues;
 static bool armed, packed, single_plane, hold, sliced, dequeue_blocked, fast_clock;
 static bool pitch_retry, fail_rollback, optional_failure;
+#if defined(VIDIOC_REMOVE_BUFS) && defined(V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS)
+static bool remove_bufs;
+static unsigned int removed_outputs;
+static uint32_t last_removed_index;
+#endif
 static uint64_t model_ns;
 static unsigned long fail_ioctl;
 static int fail_type = -1, fail_errno = EIO;
@@ -225,6 +230,9 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     OP(VIDIOC_QUERY_EXT_CTRL); OP(VIDIOC_QBUF); OP(VIDIOC_DQBUF);
     OP(VIDIOC_EXPBUF); OP(MEDIA_REQUEST_IOC_REINIT); OP(MEDIA_REQUEST_IOC_QUEUE);
     OP(VIDIOC_S_CTRL); OP(VIDIOC_S_SELECTION);
+#if defined(VIDIOC_REMOVE_BUFS) && defined(V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS)
+    OP(VIDIOC_REMOVE_BUFS);
+#endif
 #undef OP
     if (fault(name)) {
         /* Only capability alternatives may complete despite a failed probe.
@@ -281,15 +289,44 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     }
     if (request == VIDIOC_CREATE_BUFS) {
         struct v4l2_create_buffers *b = arg;
+        bool is_out = V4L2_TYPE_IS_OUTPUT(b->format.type);
         b->capabilities = V4L2_BUF_CAP_SUPPORTS_REQUESTS;
 #ifdef V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF
         if (hold) b->capabilities |= V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF;
 #endif
-        unsigned int *n = V4L2_TYPE_IS_OUTPUT(b->format.type) ? &fds[i].outputs : &fds[i].captures;
+#if defined(VIDIOC_REMOVE_BUFS) && defined(V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS)
+        if (remove_bufs && is_out) {
+            b->capabilities |= V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS;
+            if (b->count) {
+                assert(b->count == 1);
+                uint64_t free_mask = ~fds[i].output_allocated;
+                assert(free_mask);
+                unsigned int slot = (unsigned int)__builtin_ctzll(free_mask);
+                fds[i].output_allocated |= UINT64_C(1) << slot;
+                b->index = slot;
+                fds[i].formats[1] = b->format;
+                return 0;
+            }
+        }
+#endif
+        unsigned int *n = is_out ? &fds[i].outputs : &fds[i].captures;
         b->index = *n; *n += b->count;
-        if (b->count) fds[i].formats[V4L2_TYPE_IS_OUTPUT(b->format.type)] = b->format;
+        if (b->count) fds[i].formats[is_out] = b->format;
         return 0;
     }
+#if defined(VIDIOC_REMOVE_BUFS) && defined(V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS)
+    if (request == VIDIOC_REMOVE_BUFS) {
+        struct v4l2_remove_buffers *r = arg;
+        assert(remove_bufs && V4L2_TYPE_IS_OUTPUT(r->type) && r->count == 1);
+        assert(r->index < V4L2R_MAX_OUTPUT_BUFFERS);
+        assert(fds[i].output_allocated & (UINT64_C(1) << r->index));
+        assert(!(fds[i].output_queued & (UINT64_C(1) << r->index)));
+        fds[i].output_allocated &= ~(UINT64_C(1) << r->index);
+        removed_outputs++;
+        last_removed_index = r->index;
+        return 0;
+    }
+#endif
     if (request == VIDIOC_QUERYBUF) {
         struct v4l2_buffer *b = arg;
         struct v4l2_format *f = &fds[i].formats[V4L2_TYPE_IS_OUTPUT(b->type)];
@@ -305,10 +342,11 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     if (request == VIDIOC_QUERY_EXT_CTRL) { ((struct v4l2_query_ext_ctrl *)arg)->default_value = 1; return 0; }
     if (request == VIDIOC_QBUF) {
         struct v4l2_buffer *b = arg;
-        assert(b->index < 32); queues++;
+        assert(b->index < (type ? V4L2R_MAX_OUTPUT_BUFFERS : V4L2R_MAX_CAPTURE_BUFFERS));
+        queues++;
         if (type) {
-            assert(!(fds[i].output_queued & (1u << b->index)));
-            fds[i].output_queued |= 1u << b->index;
+            assert(!(fds[i].output_queued & (UINT64_C(1) << b->index)));
+            fds[i].output_queued |= UINT64_C(1) << b->index;
             if (fds[i].kind == VIDEO) {
                 unsigned int req = fd_slot(b->request_fd);
                 fds[req].request_video = fd; fds[req].request_output = (int)b->index;
@@ -319,7 +357,7 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 #else
                 fds[req].outputs = 1;
 #endif
-            } else fds[i].output_ready |= 1u << b->index;
+            } else fds[i].output_ready |= UINT64_C(1) << b->index;
         } else {
             assert(!(fds[i].capture_queued & (UINT64_C(1) << b->index)));
             fds[i].capture_queued |= UINT64_C(1) << b->index;
@@ -330,15 +368,15 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     if (request == MEDIA_REQUEST_IOC_QUEUE) {
         assert(fds[i].request_video >= 0 && fds[i].request_output >= 0);
         unsigned int v = fd_slot(fds[i].request_video);
-        fds[v].output_ready |= 1u << fds[i].request_output;
+        fds[v].output_ready |= UINT64_C(1) << fds[i].request_output;
         if (fds[i].outputs) fds[v].capture_ready |= UINT64_C(1) << fds[i].captures;
         fds[i].request_done = true; return 0;
     }
     if (request == MEDIA_REQUEST_IOC_REINIT) {
         if (fds[i].request_video >= 0 && fds[i].request_output >= 0) {
             unsigned int v = fd_slot(fds[i].request_video);
-            fds[v].output_queued &= ~(1u << fds[i].request_output);
-            fds[v].output_ready &= ~(1u << fds[i].request_output);
+            fds[v].output_queued &= ~(UINT64_C(1) << fds[i].request_output);
+            fds[v].output_ready &= ~(UINT64_C(1) << fds[i].request_output);
         }
         fds[i].request_done = false; return 0;
     }
@@ -348,7 +386,8 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
         if (!ready || dequeue_blocked) { errno = EAGAIN; return -1; }
         unsigned int n = (unsigned int)__builtin_ctzll(ready);
         if (type) {
-            fds[i].output_ready &= ~(1u << n); fds[i].output_queued &= ~(1u << n);
+            fds[i].output_ready &= ~(UINT64_C(1) << n);
+            fds[i].output_queued &= ~(UINT64_C(1) << n);
             b->index = output_bad_index < 0 ? n : (unsigned int)output_bad_index;
         } else {
             fds[i].capture_ready &= ~(UINT64_C(1) << n); fds[i].capture_queued &= ~(UINT64_C(1) << n);
@@ -980,7 +1019,7 @@ int main(int argc, char **argv)
             assert(picture(id, ring[n]) == VA_STATUS_SUCCESS);
             assert(ctx->submitted == n + 1 && ctx->completed == 0);
         }
-        uint32_t full = (1u << V4L2R_OUTPUT_BUFFERS) - 1u;
+        uint64_t full = (UINT64_C(1) << V4L2R_OUTPUT_BUFFERS) - 1u;
         assert(ctx->queued_output == full && ctx->queued_request == full);
         assert(ctx->next_output == 0);
         dequeue_blocked = false;
@@ -989,6 +1028,66 @@ int main(int argc, char **argv)
         for (unsigned int n = 0; n < V4L2R_OUTPUT_BUFFERS; n++)
             assert(table.vaSyncSurface(&va, ring[n]) == VA_STATUS_SUCCESS);
         assert(ctx->completed == ctx->submitted);
+
+        /* Grow every slot twice (32 replacements, indices 16..47) through the
+         * real picture/append path without VIDIOC_REMOVE_BUFS, then verify all
+         * 16 grown slots track simultaneously in flight past bit 31. */
+        for (unsigned int round = 0; round < 2; round++) {
+            for (unsigned int n = 0; n < V4L2R_OUTPUT_BUFFERS; n++) {
+                VASurfaceID dst = ring[n];
+                assert(table.vaBeginPicture(&va, id, dst) == VA_STATUS_SUCCESS);
+                size_t trigger = ctx->pic.output->size;
+                unsigned char *big = calloc(1, trigger);
+                assert(big != NULL);
+                assert(v4l2r_append_output(ctx, big, trigger) == VA_STATUS_SUCCESS);
+                free(big);
+                assert(ctx->pic.output->index >= (round + 1) * V4L2R_OUTPUT_BUFFERS);
+                assert(ctx->pic.output->index < (round + 2) * V4L2R_OUTPUT_BUFFERS);
+                assert(table.vaEndPicture(&va, id) == VA_STATUS_SUCCESS);
+                assert(table.vaSyncSurface(&va, dst) == VA_STATUS_SUCCESS);
+            }
+        }
+        uint64_t base_submitted = ctx->submitted;
+        /* Picture 0 drains the last completed OUTPUT from round 1 before
+         * stalling dequeue so all 16 grown slots queue simultaneously. */
+        assert(picture(id, ring[0]) == VA_STATUS_SUCCESS);
+        dequeue_blocked = true;
+        for (unsigned int n = 1; n < V4L2R_OUTPUT_BUFFERS; n++)
+            assert(picture(id, ring[n]) == VA_STATUS_SUCCESS);
+        uint64_t grown_mask = full << (2 * V4L2R_OUTPUT_BUFFERS);
+        assert(ctx->queued_output == grown_mask && ctx->queued_request == grown_mask);
+        dequeue_blocked = false;
+        assert(picture(id, ring[0]) == VA_STATUS_SUCCESS);
+        assert(ctx->submitted == base_submitted + V4L2R_OUTPUT_BUFFERS + 1);
+        for (unsigned int n = 0; n < V4L2R_OUTPUT_BUFFERS; n++)
+            assert(table.vaSyncSurface(&va, ring[n]) == VA_STATUS_SUCCESS);
+        assert(ctx->completed == ctx->submitted);
+
+#if defined(VIDIOC_REMOVE_BUFS) && defined(V4L2_BUF_CAP_SUPPORTS_REMOVE_BUFS)
+        /* When the queue supports VIDIOC_REMOVE_BUFS, growing reclaims old
+         * slots so replacements never exhaust the index space. */
+        assert(table.vaDestroyContext(&va, id) == VA_STATUS_SUCCESS);
+        remove_bufs = true;
+        removed_outputs = 0;
+        id = context();
+        ctx = V4L2R_CONTEXT(drv, id);
+        for (unsigned int n = 0; n < 40; n++) {
+            VASurfaceID dst = ring[n % V4L2R_OUTPUT_BUFFERS];
+            assert(table.vaBeginPicture(&va, id, dst) == VA_STATUS_SUCCESS);
+            uint32_t old = ctx->pic.output->index;
+            size_t trigger = ctx->pic.output->size;
+            unsigned char *big = calloc(1, trigger);
+            assert(big != NULL);
+            assert(v4l2r_append_output(ctx, big, trigger) == VA_STATUS_SUCCESS);
+            free(big);
+            assert(ctx->pic.output->index <= V4L2R_OUTPUT_BUFFERS);
+            assert(last_removed_index == old);
+            assert(table.vaEndPicture(&va, id) == VA_STATUS_SUCCESS);
+            assert(table.vaSyncSurface(&va, dst) == VA_STATUS_SUCCESS);
+        }
+        assert(removed_outputs == 40);
+        remove_bufs = false;
+#endif
     } else if (!strcmp(test, "converter-export-error")) {
         assert(picture(id, sid) == VA_STATUS_SUCCESS);
         assert(table.vaSyncSurface(&va, sid) == VA_STATUS_SUCCESS);
