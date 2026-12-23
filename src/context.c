@@ -110,12 +110,14 @@ static bool query_dimensions(int fd, uint32_t pixelformat, bool is_avd,
 	};
 	/* asahi-7.1.13-3 / 94fb23346d522edf53722357c426a3e58030beea:
 	 * avd_enum_framesizes advertises 1 while avd-vp9.c rejects coded
-	 * dimensions below 64. The format descriptor caps VP9 at 4096.
-	 * This is a kernel contract, NOT evidence of a firmware minimum.
+	 * dimensions below 64. That floor is a kernel contract, NOT evidence of a
+	 * firmware minimum. The maximum is the one the kernel enumerates (8192
+	 * on kernels that decode VP9 at 8K); V4L2R_AVD_VP9_MAX_DIMENSION is only
+	 * the fallback for a kernel that cannot enumerate frame sizes.
 	 * Allocation steps (64 x 16) are not coded-size steps: 66x66 is valid. */
 	bool avd_vp9 = is_avd && pixelformat == v4l2_fourcc('V', 'P', '9', 'F');
 	uint32_t floor = avd_vp9 ? V4L2R_AVD_VP9_MIN_DIMENSION : 1;
-	uint32_t ceiling = avd_vp9 ? V4L2R_AVD_VP9_MAX_DIMENSION : 65536;
+	uint32_t ceiling = 65536;
 	*bounds = (struct v4l2r_dimensions){0};
 	for (;;) {
 		int ret = ioctl(fd, VIDIOC_ENUM_FRAMESIZES, &frmsize);
@@ -123,6 +125,8 @@ static bool query_dimensions(int fd, uint32_t pixelformat, bool is_avd,
 			/* Preserve ENOTTY compatibility; EINVAL at index zero is
 			 * an empty/unsupported format, not a license to guess. */
 			if (!frmsize.index && errno == ENOTTY) {
+				if (avd_vp9)
+					ceiling = V4L2R_AVD_VP9_MAX_DIMENSION;
 				*bounds = (struct v4l2r_dimensions){floor, floor, ceiling, ceiling};
 				return !width || (width >= floor && width <= ceiling &&
 						 height >= floor && height <= ceiling);
