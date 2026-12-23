@@ -316,9 +316,9 @@ struct model_fd {
     unsigned generation;
     struct v4l2_format formats[2]; /* [0] OUTPUT side, [1] CAPTURE side */
     unsigned outputs, captures;
-    uint32_t output_queued, output_ready;
+    uint64_t output_queued, output_ready;
     uint64_t capture_queued, capture_ready;
-    struct plane *output_mem[32];
+    struct plane *output_mem[V4L2R_MAX_OUTPUT_BUFFERS];
     struct plane *capture_mem[V4L2R_MAX_CAPTURE_BUFFERS];
     /* Request fds: association recorded at QBUF(OUTPUT) time. */
     int request_video;      /* video fd slot, -1 until queued */
@@ -376,7 +376,7 @@ static void model_retire(uint64_t now)
         if (f->held && atomic_load(&model_gate_closed))
             continue;
         struct model_fd *video = &model.fds[f->video_slot];
-        video->output_ready |= 1u << f->output_index;
+        video->output_ready |= UINT64_C(1) << f->output_index;
         video->capture_ready |= UINT64_C(1) << f->capture_index;
         plane = video->capture_mem[f->capture_index];
         /* The target plane always exists by QBUF time; fill it with the
@@ -689,7 +689,7 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 
         b->capabilities = V4L2_BUF_CAP_SUPPORTS_REQUESTS;
         b->index = *count;
-        assert(*count + b->count < (side ? 32u : V4L2R_MAX_CAPTURE_BUFFERS));
+        assert(*count + b->count < (side ? V4L2R_MAX_OUTPUT_BUFFERS : V4L2R_MAX_CAPTURE_BUFFERS));
         if (b->count)
             f->formats[side] = b->format;
         *count += b->count;
@@ -748,8 +748,8 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
         if (output) {
             unsigned bytesused = V4L2_TYPE_IS_MULTIPLANAR(b->type) ?
                                  b->m.planes[0].bytesused : b->bytesused;
-            assert(b->index < 32);
-            assert(!(f->output_queued & (1u << b->index)));
+            assert(b->index < V4L2R_MAX_OUTPUT_BUFFERS);
+            assert(!(f->output_queued & (UINT64_C(1) << b->index)));
             assert(b->request_fd >= FD_BASE);
             unsigned rs = fd_slot(b->request_fd);
             assert(model.fds[rs].kind == FD_REQUEST);
@@ -761,7 +761,7 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
             model.fds[rs].request_output = (int)b->index;
             model.fds[rs].request_target = (unsigned)b->timestamp.tv_usec;
             model.fds[rs].request_bytesused = bytesused;
-            f->output_queued |= 1u << b->index;
+            f->output_queued |= UINT64_C(1) << b->index;
         } else {
             assert(!(f->capture_queued & (UINT64_C(1) << b->index)));
             f->capture_queued |= UINT64_C(1) << b->index;
@@ -807,8 +807,8 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
         if (f->kind == FD_REQUEST && f->request_video >= 0) {
             struct model_fd *video = &model.fds[f->request_video];
 
-            video->output_queued &= ~(1u << f->request_output);
-            video->output_ready &= ~(1u << f->request_output);
+            video->output_queued &= ~(UINT64_C(1) << f->request_output);
+            video->output_ready &= ~(UINT64_C(1) << f->request_output);
             model.queue[slot].used = false;
         }
         pthread_mutex_unlock(&model.mutex);
@@ -825,8 +825,8 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
         if (!ready) { errno = EAGAIN; goto einval; }
         n = (unsigned)__builtin_ctzll(ready);
         if (output) {
-            f->output_ready &= ~(1u << n);
-            f->output_queued &= ~(1u << n);
+            f->output_ready &= ~(UINT64_C(1) << n);
+            f->output_queued &= ~(UINT64_C(1) << n);
             b->index = n;
         } else {
             f->capture_ready &= ~(UINT64_C(1) << n);
