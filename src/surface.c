@@ -363,12 +363,13 @@ void v4l2r_surface_free_backing(struct v4l2r_surface *surface)
 
 /*
  * Apple AVD sizes the reference data it stores after the picture from the bit
- * depth of the last SPS, not from the CAPTURE pixel format: P010 set before any
- * SPS gets 8-bit sized storage, and once a 10-bit stream starts the decode
- * context rejects the exported buffer as too small. Give the probe instance a
- * 10-bit SPS of the requested size before sizing a P010 CAPTURE format.
- * Decoders that do not derive anything from the SPS here are unaffected, and a
- * rejected control is harmless: the probe goes on as before.
+ * depth of the last sequence/frame control, not from the CAPTURE pixel format:
+ * P010 set before any 10-bit control gets 8-bit sized storage, and once a
+ * 10-bit stream starts the decode context rejects the exported buffer as too
+ * small. Give the probe instance a 10-bit sequence/frame control before sizing
+ * a P010 CAPTURE format. Decoders that do not derive anything from these
+ * controls here are unaffected, and a rejected control is harmless: the probe
+ * goes on as before.
  */
 static void probe_set_bit_depth(int fd, uint32_t coded, uint32_t pixelformat,
 				uint32_t width, uint32_t height)
@@ -379,6 +380,12 @@ static void probe_set_bit_depth(int fd, uint32_t coded, uint32_t pixelformat,
 #endif
 #if HAVE_V4L2_CTRL_HEVC
 	struct v4l2_ctrl_hevc_sps hevc = {0};
+#endif
+#if HAVE_V4L2_CTRL_VP9
+	struct v4l2_ctrl_vp9_frame vp9 = {0};
+#endif
+#if HAVE_V4L2_CTRL_AV1
+	struct v4l2_ctrl_av1_sequence av1 = {0};
 #endif
 	struct v4l2_ext_control control = {0};
 	struct v4l2_ext_controls controls = {
@@ -417,6 +424,28 @@ static void probe_set_bit_depth(int fd, uint32_t coded, uint32_t pixelformat,
 		control.size = sizeof(hevc);
 		break;
 #endif
+#if HAVE_V4L2_CTRL_VP9
+	case V4L2_PIX_FMT_VP9_FRAME:
+		vp9.profile = 2;
+		vp9.bit_depth = 10;
+		vp9.flags = V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
+			    V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING;
+		control.id = V4L2_CID_STATELESS_VP9_FRAME;
+		control.ptr = &vp9;
+		control.size = sizeof(vp9);
+		break;
+#endif
+#if HAVE_V4L2_CTRL_AV1
+	case V4L2_PIX_FMT_AV1_FRAME:
+		av1.seq_profile = 0;			/* Main: 4:2:0, 8 or 10 bit */
+		av1.bit_depth = 10;
+		av1.flags = V4L2_AV1_SEQUENCE_FLAG_SUBSAMPLING_X |
+			    V4L2_AV1_SEQUENCE_FLAG_SUBSAMPLING_Y;
+		control.id = V4L2_CID_STATELESS_AV1_SEQUENCE;
+		control.ptr = &av1;
+		control.size = sizeof(av1);
+		break;
+#endif
 	default:
 		return;
 	}
@@ -435,6 +464,26 @@ static void probe_set_bit_depth(int fd, uint32_t coded, uint32_t pixelformat,
 	(void)width;
 	(void)height;
 #endif
+}
+
+static void init_output_format(struct v4l2_format *out, bool mplane,
+			       uint32_t width, uint32_t height, uint32_t coded)
+{
+	*out = (struct v4l2_format) {
+		.type = mplane ?
+			V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE :
+			V4L2_BUF_TYPE_VIDEO_OUTPUT,
+	};
+	if (mplane) {
+		out->fmt.pix_mp.width = width;
+		out->fmt.pix_mp.height = height;
+		out->fmt.pix_mp.pixelformat = coded;
+		out->fmt.pix_mp.num_planes = 1;
+	} else {
+		out->fmt.pix.width = width;
+		out->fmt.pix.height = height;
+		out->fmt.pix.pixelformat = coded;
+	}
 }
 
 /*
@@ -487,24 +536,11 @@ static VAStatus backing_alloc(struct v4l2r_driver *drv,
 		 * format at the wanted size first so the CAPTURE queue reports
 		 * the resolution we actually asked for.
 		 */
-		struct v4l2_format out = {
-			.type = mplane ?
-				V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE :
-				V4L2_BUF_TYPE_VIDEO_OUTPUT,
-		};
+		struct v4l2_format out;
 		uint32_t coded = drv->decoders[n].nb_pixelformats ?
 				 drv->decoders[n].pixelformats[0] : 0;
 
-		if (mplane) {
-			out.fmt.pix_mp.width = width;
-			out.fmt.pix_mp.height = height;
-			out.fmt.pix_mp.pixelformat = coded;
-			out.fmt.pix_mp.num_planes = 1;
-		} else {
-			out.fmt.pix.width = width;
-			out.fmt.pix.height = height;
-			out.fmt.pix.pixelformat = coded;
-		}
+		init_output_format(&out, mplane, width, height, coded);
 
 		if (coded && ioctl(fd, VIDIOC_S_FMT, &out) < 0)
 			goto next;
@@ -549,14 +585,14 @@ static VAStatus backing_alloc(struct v4l2r_driver *drv,
 
 		/* Export may precede context creation, so the codec is unknown.
 		 * Reserve enough tail storage for every codec with this layout;
-		 * AVD keeps codec-specific reference data after the visible image. */
+		 * AVD keeps codec-specific reference data after the visible image.
+		 * The tail depends on the bit depth the decoder is told about, so
+		 * each codec is probed at the depth of the requested layout. */
 		struct v4l2_format allocation = format;
 		for (unsigned int c = 1; c < drv->decoders[n].nb_pixelformats; c++) {
 			struct v4l2_format candidate = format;
-			if (mplane)
-				out.fmt.pix_mp.pixelformat = drv->decoders[n].pixelformats[c];
-			else
-				out.fmt.pix.pixelformat = drv->decoders[n].pixelformats[c];
+			init_output_format(&out, mplane, width, height,
+					   drv->decoders[n].pixelformats[c]);
 			if (ioctl(fd, VIDIOC_S_FMT, &out) < 0)
 				continue;
 			probe_set_bit_depth(fd, drv->decoders[n].pixelformats[c],
@@ -580,11 +616,8 @@ static VAStatus backing_alloc(struct v4l2r_driver *drv,
 				allocation.fmt.pix.sizeimage = candidate.fmt.pix.sizeimage;
 			}
 		}
-		if (mplane)
-			out.fmt.pix_mp.pixelformat = coded;
-		else
-			out.fmt.pix.pixelformat = coded;
-		if (ioctl(fd, VIDIOC_S_FMT, &out) < 0)
+		init_output_format(&out, mplane, width, height, coded);
+		if (coded && ioctl(fd, VIDIOC_S_FMT, &out) < 0)
 			goto next;
 		probe_set_bit_depth(fd, coded, pixelformat, width, height);
 		if (ioctl(fd, VIDIOC_S_FMT, &format) < 0)
