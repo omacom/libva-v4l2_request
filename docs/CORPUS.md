@@ -159,8 +159,9 @@ proof that every size decodes; normal format/codec negotiation still follows.
 Surfaces are unbound allocations without a codec/configuration, so their existing
 allocation limits and video-processing behaviour remain unchanged.
 
-AVD VP9 additionally intersects enumeration with 64..4096 on each axis, including
-the `ENOTTY` fallback. The quirk is keyed to `QUERYCAP.driver == "avd"` and the
+AVD VP9 additionally applies a 64-pixel floor on each axis (up to the
+enumerated maximum, or 64..4096 on the `ENOTTY` fallback). The quirk is keyed to
+`QUERYCAP.driver == "avd"` and the
 VP9 coded FOURCC; it does not impose Apple limits on other backends or codecs.
 This corrects AVD's advertised minimum of 1 using the pinned kernel contract.
 The 64x16 allocation alignment is **not** a coded-size requirement: 66x66 remains
