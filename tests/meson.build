@@ -39,7 +39,7 @@ foreach case : ['control', 'capture-queue', 'request-queue', 'dequeue-error', 'p
                 'dequeue-index', 'converter-index', 'converter-source-index',
                 'converter-stale-ready', 'converter-eintr', 'converter-eagain',
                 'converter-source-eagain', 'sweep-export-probes', 'sweep-vpp-stride',
-                'rollback-error', 'poll-interrupt-deadline']
+                'rollback-error', 'poll-interrupt-deadline', 'av1-hold-config']
   test('failure-' + case, failure_cleanup, args: [case], timeout: 15)
 endforeach
 foreach case : ['normal', 'early-export', 'held-image']
@@ -391,7 +391,7 @@ if conf.get('HAVE_V4L2_CTRL_AV1') == 1
   foreach case : ['basic', 'default', 'default-missing', 'default-foreign', 'failure',
                   'required-missing', 'required-foreign', 'required-failed', 'required-detached',
                   'primary-bounds', 'slot-bounds', 'valid-primary', 'key-default',
-                  'intra-default', 'resilient-default', 'none-default']
+                  'intra-default', 'resilient-default', 'none-default', 'nohold', 'nohold-failure']
     foreach tracing : ['on', 'off']
       test('av1-reftrace-' + case + '-' + tracing, av1_reftrace,
            args: [case, tracing, meson.current_build_dir() / ('av1-' + case + '-' + tracing + '.controls')], timeout: 15)
