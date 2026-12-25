@@ -1,19 +1,17 @@
 # Roadmap and delivery priorities
 
-**Current priority: [one M1 playback candidate](https://github.com/iconidentify/omarchy-m1-video/blob/main/docs/M1_DELIVERY.md).** The owner-approved
-2026-09-20 reset prioritizes repeatable everyday playback and a packaging decision.
-The [live scoreboard](https://github.com/iconidentify/libva-v4l2_request/issues/7)
-separates installed, verified-candidate, experimental and blocked outcomes.
-
-The catalogue below preserves the broader programme. It is not a list of
-simultaneous priorities or permission to claim historical ready entries.
+Active work is tracked in [omacom/libva-v4l2_request issues](https://github.com/omacom/libva-v4l2_request/issues)
+with packaging in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) and
+Mac defaults in [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs).
+The catalogue below preserves the historical programme and ticket index from the
+earlier `iconidentify` fork; it is not a list of active claims or simultaneous priorities.
 
 ## Agent entry point
 
-Read [the claim and execution workflow](AGENT_WORKFLOW.md) before editing. Its GitHub copy
-is [iconidentify/libva-v4l2_request#8](https://github.com/iconidentify/libva-v4l2_request/issues/8). Claim one ready leaf with a unique session ID, use an isolated worktree,
-and coordinate shared files and exclusive hardware access. GitHub assignment alone does not
-identify an agent when sessions share an account.
+Read [AGENTS.md](../AGENTS.md), [CONTRIBUTING.md](../CONTRIBUTING.md), and
+[docs/architecture.md](architecture.md) before editing. Start from an up-to-date
+`avd-fixes` branch in an isolated worktree and coordinate shared files and hardware
+access before opening a PR.
 
 ## Product target
 

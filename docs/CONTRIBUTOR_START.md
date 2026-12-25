@@ -15,76 +15,36 @@ analysis and standalone Python tools can use any suitable host. A synthetic
 model is not hardware validation. New codec support still needs its separate
 reviewed hardware evidence.
 
-The [live roadmap](https://github.com/iconidentify/libva-v4l2_request/issues/7)
-controls current status. These are entry points, not permanent reservations:
+Track current work in [omacom/libva-v4l2_request issues](https://github.com/omacom/libva-v4l2_request/issues)
+and see [docs/architecture.md](architecture.md) for cross-repository ownership across
+`omacom/linux-aurora`, `omacom/omarchy-pkgs`, and `omacom/omarchy-mac-pkgs`.
 
-Updated for the owner-approved 2026-09-20 delivery reset. Read the
-[current M1 delivery plan](https://github.com/iconidentify/omarchy-m1-video/blob/main/docs/M1_DELIVERY.md)
-before choosing new work. The next milestone is one exact candidate compared
-with the installed baseline, actual mpv/Chrome playback and recovery evidence,
-and a packaging decision. Existing test tools are the starting point.
-
-Installed r11, later selected userspace fixes, the separately qualified FFmpeg
-HEVC fix and experimental kernel/observer work are different delivery states.
-The current candidate is driver `5b5046cbda6892f4a63df0015857a80bd42c17cf`
-with the installed kernel and clients; its full client qualification is pending.
-The [first comparison plan](https://github.com/iconidentify/omarchy-m1-video/blob/main/docs/M1_PLAYBACK_PLAN.md)
-covers a bounded decode/drain/seek-to-start/reopen workload under #45, not the
-whole format-transition contract.
-
-Keep active contributor claims intact, including driver #22 and companion #128.
-The HEVC observer campaign has one next reviewed attempt and an explicit decision
-point if instrumentation fails again. Do not duplicate it or add another general
-framework. Additional platforms, interlacing, advanced profiles, Vulkan and
-performance are deferred for new owner-directed work until the C1 decision.
-Existing contributors may finish their agreed scopes.
-
-On the shared desktop, use the companion `tools/bounded-build` wrapper from the
-driver checkout for builds and CPU tests, with one build/test worker. It enforces
-one cooperating job, CPU/memory/task limits and disk-backed temporary files.
-Finish builds before acquiring a separate guarded decoder window. This local
-host rule does not add a systemd requirement to portable CI or other contributors.
-
-Check the open ready queues and complete ticket discussions in the
-[driver](https://github.com/iconidentify/libva-v4l2_request/issues?q=is%3Aissue%20is%3Aopen%20label%3Astatus%3Aready)
-and [companion](https://github.com/iconidentify/omarchy-m1-video/issues?q=is%3Aissue%20is%3Aopen%20label%3Astatus%3Aready).
-The dated contributor-wave table was removed because its claims and PR states
-were stale. Historical evidence below and the full roadmap catalogue remain.
+> Historical context (2026-09-20): the earlier fork's delivery reset and M1 playback notes
+> were tracked under `iconidentify/libva-v4l2_request#7` and `iconidentify/omarchy-m1-video`
+> (`M1_DELIVERY.md`, `M1_PLAYBACK_PLAN.md`). Keep historical provenance accurate while
+> routing new issues and PRs to `omacom/libva-v4l2_request` (`avd-fixes`).
 
 ## Claim one bounded task
 
-1. Read the ticket, all comments, native dependencies, repository `AGENTS.md`,
-   [CONTRIBUTING.md](../CONTRIBUTING.md) and the
-   [shared workflow](https://github.com/iconidentify/libva-v4l2_request/issues/8).
-2. Fork the owning repository and branch from its current default: driver
-   `avd-fixes`, companion `main`. Record the actual fetched base SHA. Keep changes
-   in an isolated checkout/worktree.
-3. Post a unique-session claim with files, a concrete plan and a lease of at most
-   24 hours. Re-read comments/open PRs before editing; an assignment alone is not
-   a claim. Coordinate shared test registration and common driver files.
-4. Open a small draft PR early. Link the parent with `Refs`, keep the child's
-   acceptance table current, and preserve original authorship and source/fixture
-   provenance. People and coding agents follow the same review requirements.
-5. Run meaningful positive and negative tests and required CI. Record what was
-   not run. Close only the child after its own evidence and code are merged;
-   parent hardware/feature gates remain open.
+1. Read the issue discussion, [AGENTS.md](../AGENTS.md),
+   [CONTRIBUTING.md](../CONTRIBUTING.md), and [docs/architecture.md](architecture.md).
+2. Branch from an up-to-date `avd-fixes` in an isolated checkout or worktree.
+3. Coordinate shared test registration and common driver files before editing.
+4. Open a small draft PR targeting `avd-fixes`, keeping the acceptance table current and preserving original authorship and source/fixture provenance. Omit AI attribution from commits and PR prose.
+5. Run meaningful positive and negative offline checks and required CI, and record what was not run.
 
-If you cannot edit labels, your claim comment is still useful: ask a maintainer
-to reconcile the status. Do not create a duplicate ticket just to obtain an
-assignment. Review routing goes through `iconidentify`; a named routing contact
+Ask a maintainer in `omacom/libva-v4l2_request` for review routing; a named contact
 is not a claim that independent technical review has already happened.
 
 A useful starting prompt for a coding agent:
 
-> Work on <full ready-child issue URL>. Read its complete discussion, native
-> dependencies, AGENTS.md, CONTRIBUTING.md and the live shared workflow first.
-> Confirm the ticket is unclaimed, post a unique-session claim, and use an isolated
-> branch from the current default SHA. Implement only its bounded offline scope.
-> Preserve existing behavior and other contributors' work. Add tests that detect
-> the claimed failure, record exact results and limitations, and open a draft PR.
-> Do not promote hardware support from a model or close the parent. Coordinate
-> shared files and release or renew the claim at handoff. Follow the repository's
-> separate authorization rules before any hardware or system action.
+> Work on <full issue URL>. Read its discussion, AGENTS.md, CONTRIBUTING.md, and
+> docs/architecture.md first. Use an isolated branch from an up-to-date avd-fixes.
+> Implement only its bounded offline scope. Preserve existing behavior and
+> upstream authorship. Add tests that detect the claimed failure, record exact
+> results and limitations, and open a PR with no AI attribution. Do not promote
+> hardware support from a model. Follow the repository's separate authorization
+> rules before any hardware or system action.
 
 ## What the next phase can establish
 

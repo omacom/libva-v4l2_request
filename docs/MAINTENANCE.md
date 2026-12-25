@@ -3,8 +3,8 @@
 This procedure assigns decisions to repository maintainers and a named reviewer for
 each change. It does not invent a review rota, response-time commitment or release
 cadence. The triage and backport defaults below are proposals for maintainer approval
-with this document. The [agent workflow](AGENT_WORKFLOW.md) remains the authority for
-claims, status meanings and completion.
+with this document. [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md)
+govern contributor workflow and PR verification.
 
 ## Triage a report
 
@@ -66,9 +66,9 @@ source pin, version and vendor marker together; build/check/inspect before any s
 authorised installation. Keep imported credits intact.
 
 Userspace checks do not certify display behaviour, firmware, installation or boot safety.
-The driver [support contract](https://github.com/iconidentify/libva-v4l2_request/blob/avd-fixes/docs/SUPPORT.md)
-controls codec/device claims. The companion [release qualification ticket](https://github.com/iconidentify/omarchy-m1-video/issues/27)
-owns the boot/platform release decision. Hardware and kernel authorisation gates remain
+The driver [support contract](SUPPORT.md) controls codec/device claims; packaging and
+platform qualification live in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs)
+and [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs). Hardware and kernel authorisation gates remain
 in force. A maintainer records the decision, its scope and outstanding risks; a research
 result or green CI job alone cannot promote a platform to stable.
 

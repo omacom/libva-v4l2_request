@@ -3,7 +3,7 @@ description: Plan or report qualification with explicit provenance and limits.
 body:
 - type: markdown
   attributes:
-    value: 'This is a public report. For a suspected vulnerability, stop here and follow [SECURITY.md](https://github.com/iconidentify/libva-v4l2_request/blob/avd-fixes/SECURITY.md).
+    value: 'This is a public report. For a suspected vulnerability, stop here and follow [SECURITY.md](https://github.com/omacom/libva-v4l2_request/blob/avd-fixes/SECURITY.md).
 
       Share only a minimal synthetic or redistributable example and relevant redacted excerpts. Do
       not upload private media, credentials, personal paths/URLs, core dumps or unrelated process
@@ -81,9 +81,8 @@ body:
 - type: textarea
   id: attribution
   attributes:
-    label: AI assistance and imported work
-    description: If applicable, describe AI assistance and credit imported material with its source
-      and licence.
+    label: Imported work and credits
+    description: Credit any imported material with its source and licence. Omit AI attribution.
   validations:
     required: false
 - type: checkboxes

@@ -1,8 +1,8 @@
 # Security reporting
 
 Do not put suspected vulnerabilities, exploit details or private media in a public issue
-or PR. Routine playback, installation and support-gap reports belong in this fork's
-[issue chooser](https://github.com/iconidentify/libva-v4l2_request/issues/new/choose).
+or PR. Routine playback, installation and support-gap reports belong in this repository's
+[issue chooser](https://github.com/omacom/libva-v4l2_request/issues/new/choose).
 
 ## Private reporting availability
 
@@ -12,7 +12,7 @@ On 16 September 2026, GitHub's authenticated
 instructions at that revision. There is currently no verified private reporting route
 documented for this fork; do not assume that an email address or account is monitored.
 
-Check the repository's [security advisories](https://github.com/iconidentify/libva-v4l2_request/security/advisories) for a
+Check the repository's [security advisories](https://github.com/omacom/libva-v4l2_request/security/advisories) for a
 **Report a vulnerability** button, because the setting may change. If it is available,
 use GitHub's private reporting form. An advisory draft is private; an ordinary issue is not.
 The [GitHub reporting instructions](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately)

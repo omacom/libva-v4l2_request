@@ -1,11 +1,11 @@
 blank_issues_enabled: true
 contact_links:
 - name: Read security reporting instructions
-  url: https://github.com/iconidentify/libva-v4l2_request/blob/avd-fixes/SECURITY.md
+  url: https://github.com/omacom/libva-v4l2_request/blob/avd-fixes/SECURITY.md
   about: Check private reporting availability before sharing vulnerability details.
 - name: Check repository ownership
-  url: https://github.com/iconidentify/libva-v4l2_request/blob/avd-fixes/CONTRIBUTING.md
+  url: https://github.com/omacom/libva-v4l2_request/blob/avd-fixes/CONTRIBUTING.md
   about: Choose the driver or companion repository for your report.
-- name: Find a bounded contribution
-  url: https://github.com/iconidentify/libva-v4l2_request/blob/avd-fixes/docs/CONTRIBUTOR_START.md
-  about: Choose a ready offline task and read the shared claim workflow.
+- name: Read architecture and contributor guide
+  url: https://github.com/omacom/libva-v4l2_request/blob/avd-fixes/docs/architecture.md
+  about: Understand the VA-API/V4L2 AVD pipeline and repository conventions.
