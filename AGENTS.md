@@ -29,7 +29,7 @@ sh tests/frame-check.sh
 sh tests/shared-contexts.sh
 python3 tests/ci_check.py fixtures
 python3 tests/ci_check.py audit --workflow .github/workflows/checks.yml
-python3 tests/support-matrix.py --self-test
+python3 tests/support-matrix.py
 python3 docs/concurrency-2026-09-18/verify.py --self-test
 ```
 

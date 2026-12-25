@@ -1,17 +1,10 @@
 # Roadmap and delivery priorities
 
-Active work is tracked in [omacom/libva-v4l2_request issues](https://github.com/omacom/libva-v4l2_request/issues)
-with packaging in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) and
-Mac defaults in [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs).
-The catalogue below preserves the historical programme and ticket index from the
-earlier `iconidentify` fork; it is not a list of active claims or simultaneous priorities.
+Active work is tracked in [omacom/libva-v4l2_request issues](https://github.com/omacom/libva-v4l2_request/issues) with packaging in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) and Mac defaults in [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs). The catalogue below preserves the historical programme and ticket index from the earlier `iconidentify` fork; it is not a list of active claims or simultaneous priorities.
 
 ## Agent entry point
 
-Read [AGENTS.md](../AGENTS.md), [CONTRIBUTING.md](../CONTRIBUTING.md), and
-[docs/architecture.md](architecture.md) before editing. Start from an up-to-date
-`avd-fixes` branch in an isolated worktree and coordinate shared files and hardware
-access before opening a PR.
+Read [AGENTS.md](../AGENTS.md), [CONTRIBUTING.md](../CONTRIBUTING.md), and [docs/architecture.md](architecture.md) before editing. Start from an up-to-date `avd-fixes` branch in an isolated worktree and coordinate shared files and hardware access before opening a PR.
 
 ## Product target
 

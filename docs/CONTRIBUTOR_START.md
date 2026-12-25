@@ -15,36 +15,23 @@ analysis and standalone Python tools can use any suitable host. A synthetic
 model is not hardware validation. New codec support still needs its separate
 reviewed hardware evidence.
 
-Track current work in [omacom/libva-v4l2_request issues](https://github.com/omacom/libva-v4l2_request/issues)
-and see [docs/architecture.md](architecture.md) for cross-repository ownership across
-`omacom/linux-aurora`, `omacom/omarchy-pkgs`, and `omacom/omarchy-mac-pkgs`.
+Track current work in [omacom/libva-v4l2_request issues](https://github.com/omacom/libva-v4l2_request/issues) and see [docs/architecture.md](architecture.md) for cross-repository ownership across `omacom/linux-aurora`, `omacom/omarchy-pkgs`, and `omacom/omarchy-mac-pkgs`.
 
-> Historical context (2026-09-20): the earlier fork's delivery reset and M1 playback notes
-> were tracked under `iconidentify/libva-v4l2_request#7` and `iconidentify/omarchy-m1-video`
-> (`M1_DELIVERY.md`, `M1_PLAYBACK_PLAN.md`). Keep historical provenance accurate while
-> routing new issues and PRs to `omacom/libva-v4l2_request` (`avd-fixes`).
+> Historical context (2026-09-20): the earlier fork's delivery reset and M1 playback notes were tracked under `iconidentify/libva-v4l2_request#7` and `iconidentify/omarchy-m1-video` (`M1_DELIVERY.md`, `M1_PLAYBACK_PLAN.md`). Keep historical provenance accurate while routing new issues and PRs to `omacom/libva-v4l2_request` (`avd-fixes`).
 
 ## Claim one bounded task
 
-1. Read the issue discussion, [AGENTS.md](../AGENTS.md),
-   [CONTRIBUTING.md](../CONTRIBUTING.md), and [docs/architecture.md](architecture.md).
+1. Read the issue discussion, [AGENTS.md](../AGENTS.md), [CONTRIBUTING.md](../CONTRIBUTING.md), and [docs/architecture.md](architecture.md).
 2. Branch from an up-to-date `avd-fixes` in an isolated checkout or worktree.
 3. Coordinate shared test registration and common driver files before editing.
 4. Open a small draft PR targeting `avd-fixes`, keeping the acceptance table current and preserving original authorship and source/fixture provenance. Omit AI attribution from commits and PR prose.
 5. Run meaningful positive and negative offline checks and required CI, and record what was not run.
 
-Ask a maintainer in `omacom/libva-v4l2_request` for review routing; a named contact
-is not a claim that independent technical review has already happened.
+Ask a maintainer in `omacom/libva-v4l2_request` for review routing; a named contact is not a claim that independent technical review has already happened.
 
 A useful starting prompt for a coding agent:
 
-> Work on <full issue URL>. Read its discussion, AGENTS.md, CONTRIBUTING.md, and
-> docs/architecture.md first. Use an isolated branch from an up-to-date avd-fixes.
-> Implement only its bounded offline scope. Preserve existing behavior and
-> upstream authorship. Add tests that detect the claimed failure, record exact
-> results and limitations, and open a PR with no AI attribution. Do not promote
-> hardware support from a model. Follow the repository's separate authorization
-> rules before any hardware or system action.
+> Work on <full issue URL>. Read its discussion, AGENTS.md, CONTRIBUTING.md, and docs/architecture.md first. Use an isolated branch from an up-to-date avd-fixes. Implement only its bounded offline scope. Preserve existing behavior and upstream authorship. Add tests that detect the claimed failure, record exact results and limitations, and open a PR with no AI attribution. Do not promote hardware support from a model. Follow the repository's separate authorization rules before any hardware or system action.
 
 ## What the next phase can establish
 

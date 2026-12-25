@@ -7,11 +7,7 @@ decode video on the AVD hardware in Apple Silicon Macs.
 **This fork is not affiliated with or endorsed by the authors of the projects it is based on.**
 Please don't report problems with it to those projects; open an issue here instead.
 
-On Omarchy for Apple Silicon, this driver is packaged as `libva-v4l2_request-avd` in
-[omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) with runtime defaults in
-[omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs) and kernel AVD support in
-[omacom/linux-aurora](https://github.com/omacom/linux-aurora). See [docs/architecture.md](docs/architecture.md)
-for the end-to-end pipeline and `src/` layout.
+On Omarchy for Apple Silicon, this driver is packaged as `libva-v4l2_request-avd` in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) with runtime defaults in [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs) and kernel AVD support in [omacom/linux-aurora](https://github.com/omacom/linux-aurora). See [docs/architecture.md](docs/architecture.md) for the end-to-end pipeline and `src/` layout.
 
 The original documentation is in [README](README).
 
