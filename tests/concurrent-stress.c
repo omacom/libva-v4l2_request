@@ -362,6 +362,7 @@ static _Atomic bool model_gate_closed;
  * closed->open pulse. The poll handshake identifies the actual held sync. */
 static _Atomic bool model_gate_opened;
 static _Atomic bool model_gate_sync_waiting;
+static _Atomic bool model_gate_park_reader;
 static _Thread_local bool model_gate_sync_reader;
 static _Atomic unsigned long model_gate_proven_events;
 
@@ -910,8 +911,11 @@ int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
                  * wait loop stays inside the locked entrypoint, which
                  * is exactly the controlled in-driver window. */
                 pthread_mutex_unlock(&model.mutex);
-                if (model_gate_sync_reader)
+                if (model_gate_sync_reader) {
                     atomic_store(&model_gate_sync_waiting, true);
+                    while (atomic_load(&model_gate_park_reader))
+                        usleep(500);
+                }
                 usleep(500);
                 fds[0].revents = fds[0].events;
                 return 1;
@@ -1105,7 +1109,7 @@ static void driver_teardown(void)
 #define REP_DEADLINE_SECONDS 60
 
 enum schedule_id { SCHED_THREADS, SCHED_TEARDOWN, SCHED_FAILURE, SCHED_WORKER,
-                   SCHED_OVERLAP, SCHED_OVERLAP_ACTOR };
+                   SCHED_OVERLAP, SCHED_OVERLAP_ACTOR, SCHED_SYNC_UNLOCKED };
 
 struct stream {
     unsigned index;
@@ -1158,6 +1162,9 @@ struct rep_state {
      * gate opens. */
     unsigned long overlap_target;
     bool late_waiter;
+    /* SCHED_SYNC_UNLOCKED: alternate vaSyncSurface and direct
+     * vaExportSurfaceHandle as the gated waiter across repetitions. */
+    bool export_gate_sync;
 };
 
 static struct rep_state rep;
@@ -1401,20 +1408,32 @@ static void *decoder_thread(void *arg)
         assert(v4l2r_DestroyBuffer(&va_ctx, slice) == VA_STATUS_SUCCESS);
         publish_frame(s, frame);
         if (rep.gate_stream == s && frame == 0) {
-            /* The reader's vaSyncSurface for the held frame is now
-             * spinning inside the driver, holding api_mutex: a real
-             * in-driver locked section, not a caller-side window.
-             * Record the required in-driver overlap events against it
-             * (this decoder fires them in the overlap round; the
-             * failure actor does in the overlap-actor round), then open
-             * the gate so the held request completes. */
             while (!atomic_load(&model_gate_sync_waiting))
                 usleep(50);
-            if (rep.schedule == SCHED_OVERLAP)
-                fire_overlap_unlocked_ops(s);
-            else
-                while (atomic_load(&model_gate_proven_events) < rep.overlap_target)
-                    usleep(50);
+            if (rep.schedule == SCHED_SYNC_UNLOCKED) {
+                /* Reader is parked in vaSyncSurface/vaExportSurfaceHandle with
+                 * api_mutex released: DestroySurfaces must reject freeing the
+                 * waited-on surface, and submitting frame 1 next (while frame 0
+                 * is still held) must proceed without blocking. */
+                assert(table.vaDestroySurfaces(&va_ctx, &sid, 1) ==
+                       VA_STATUS_ERROR_SURFACE_BUSY);
+            } else {
+                /* The reader's vaGetImage for the held frame is now spinning
+                 * inside the driver, holding api_mutex: a real in-driver locked
+                 * section, not a caller-side window. Record the required
+                 * in-driver overlap events against it, then open the gate. */
+                if (rep.schedule == SCHED_OVERLAP)
+                    fire_overlap_unlocked_ops(s);
+                else
+                    while (atomic_load(&model_gate_proven_events) < rep.overlap_target)
+                        usleep(50);
+                atomic_store(&model_gate_closed, false);
+                atomic_store(&model_gate_opened, true);
+            }
+        } else if (rep.gate_stream == s && frame == 1 &&
+                   rep.schedule == SCHED_SYNC_UNLOCKED) {
+            /* Frame 1 was queued through locked Begin/Render/EndPicture while
+             * frame 0's reader stayed parked inside poll(); now release both. */
             atomic_store(&model_gate_closed, false);
             atomic_store(&model_gate_opened, true);
         }
@@ -1525,21 +1544,38 @@ static void *reader_thread(void *arg)
         if (wait_published(s, frame) <= frame)
             break; /* decoder stopped early (teardown victim) */
         sid = s->surfaces[(frame + s->rotate) % STREAM_SURFACES];
-        model_gate_sync_reader = rep.gate_stream == s && frame == 0;
-        st = table.vaSyncSurface(&va_ctx, sid);
-        model_gate_sync_reader = false;
-        if (st != VA_STATUS_SUCCESS) {
-            /* Only the mid-decode teardown victim may lose a frame;
-             * everything already published must complete. */
-            assert(rep.victim == s);
-            assert(atomic_load(&s->teardown_requested));
-            assert(frame >= rep.frames / 2);
-            break;
-        }
-        if (splitmix64(&choose) & 1)
-            readback_export(s, frame);
-        else
+        if (rep.gate_stream == s && frame == 0 &&
+            (rep.schedule == SCHED_OVERLAP || rep.schedule == SCHED_OVERLAP_ACTOR)) {
+            /* vaSyncSurface/vaExportSurfaceHandle release api_mutex across
+             * poll(); gate vaGetImage (which still holds api_mutex across its
+             * CAPTURE wait) to prove AC2 unlocked-over-locked overlap. */
+            model_gate_sync_reader = true;
             readback_image(s, frame, &image);
+            model_gate_sync_reader = false;
+        } else if (rep.gate_stream == s && frame == 0 &&
+                   rep.schedule == SCHED_SYNC_UNLOCKED && rep.export_gate_sync) {
+            /* Direct vaExportSurfaceHandle without prior vaSyncSurface must
+             * also release api_mutex across its CAPTURE wait. */
+            model_gate_sync_reader = true;
+            readback_export(s, frame);
+            model_gate_sync_reader = false;
+        } else {
+            model_gate_sync_reader = rep.gate_stream == s && frame == 0;
+            st = table.vaSyncSurface(&va_ctx, sid);
+            model_gate_sync_reader = false;
+            if (st != VA_STATUS_SUCCESS) {
+                /* Only the mid-decode teardown victim may lose a frame;
+                 * everything already published must complete. */
+                assert(rep.victim == s);
+                assert(atomic_load(&s->teardown_requested));
+                assert(frame >= rep.frames / 2);
+                break;
+            }
+            if (splitmix64(&choose) & 1)
+                readback_export(s, frame);
+            else
+                readback_image(s, frame, &image);
+        }
         pthread_mutex_lock(&s->lock);
         s->verified = frame + 1;
         s->surface_last[(frame + s->rotate) % STREAM_SURFACES] = (int)frame;
@@ -1945,6 +1981,7 @@ static void run_rep(void)
     atomic_store(&model_gate_closed, false);
     atomic_store(&model_gate_opened, false);
     atomic_store(&model_gate_sync_waiting, false);
+    atomic_store(&model_gate_park_reader, false);
     atomic_store(&model_gate_proven_events, 0);
     atomic_store(&api_rendezvous_arrived, 0);
     /* In-driver concurrency instrumentation on for the whole
@@ -2006,6 +2043,8 @@ static void run_rep(void)
         assert(atomic_load(&model_gate_proven_events) >= rep.overlap_target);
         assert(overlap.unlocked_over_locked >= rep.overlap_target);
         assert(overlap.max_unlocked_during_locked >= 1);
+    } else if (rep.schedule == SCHED_SYNC_UNLOCKED) {
+        assert(atomic_load(&model_gate_sync_waiting));
     }
     v4l2r_overlap_configure(false);
 
@@ -2041,10 +2080,13 @@ static void usage(const char *program)
         "  %s overlap N FRAMES REPS SEED\n"
         "  %s overlap-actor N FRAMES REPS SEED\n"
         "  %s overlap-late N FRAMES REPS SEED\n"
+        "  %s sync-unlocked N FRAMES REPS SEED\n"
         "  %s overlap-counters\n"
+        "  %s sync-unlocked-lifecycle\n"
         "  %s worker ID FRAMES SEED\n"
         "N in 1..4, FRAMES in 2..%d (the teardown midpoint needs >= 2), REPS >= 1.\n",
-        program, program, program, program, program, program, program, program, MAX_FRAMES);
+        program, program, program, program, program, program, program, program,
+        program, program, MAX_FRAMES);
     exit(2);
 }
 
@@ -2090,6 +2132,201 @@ static void check_overlap_counters(void)
     puts("overlap counter ownership/nesting: PASS");
 }
 
+struct sync_waiter_arg {
+    VASurfaceID sid;
+    VAStatus status;
+};
+
+static void *sync_waiter_thread(void *arg)
+{
+    struct sync_waiter_arg *a = arg;
+
+    model_gate_sync_reader = true;
+    a->status = table.vaSyncSurface(&va_ctx, a->sid);
+    model_gate_sync_reader = false;
+    return NULL;
+}
+
+struct destroy_ctx_arg {
+    VAContextID cid;
+    VAStatus status;
+};
+
+static void *destroy_ctx_thread(void *arg)
+{
+    struct destroy_ctx_arg *a = arg;
+
+    a->status = table.vaDestroyContext(&va_ctx, a->cid);
+    return NULL;
+}
+
+static void submit_single_frame(VAContextID cid, VASurfaceID sid,
+                                const unsigned char *bytes)
+{
+    VABufferID slice;
+
+    assert(table.vaBeginPicture(&va_ctx, cid, sid) == VA_STATUS_SUCCESS);
+    assert(v4l2r_CreateBuffer(&va_ctx, cid, VASliceDataBufferType,
+                              FRAME_BYTES, 1, (void *)bytes, &slice) ==
+           VA_STATUS_SUCCESS);
+    assert(table.vaRenderPicture(&va_ctx, cid, &slice, 1) == VA_STATUS_SUCCESS);
+    assert(table.vaEndPicture(&va_ctx, cid) == VA_STATUS_SUCCESS);
+    assert(v4l2r_DestroyBuffer(&va_ctx, slice) == VA_STATUS_SUCCESS);
+}
+
+static void check_sync_unlocked_lifecycle(void)
+{
+    VAConfigID cfg;
+    VAContextID cid;
+    VASurfaceID sid;
+    unsigned char bytes0[FRAME_BYTES], bytes1[FRAME_BYTES];
+    struct sync_waiter_arg waiter;
+    struct destroy_ctx_arg destroyer;
+    pthread_t t_wait, t_destroy;
+
+    driver_setup();
+    model_reset(0x51a0ull);
+    cfg = v4l2r_handles_alloc(&drv.configs, sizeof(struct v4l2r_config));
+    assert(cfg != VA_INVALID_ID);
+    V4L2R_CONFIG(&drv, cfg)->codec = &model_codecs[0];
+    V4L2R_CONFIG(&drv, cfg)->profile = model_profiles[0];
+    V4L2R_CONFIG(&drv, cfg)->entrypoint = VAEntrypointVLD;
+    frame_bytes(0x51a0ull, 0, 0, bytes0);
+    frame_bytes(0x51a0ull, 0, 1, bytes1);
+
+    /* 1. V4L2R_SYNC_UNLOCKED="" keeps the default (enabled); "0" keeps
+     * api_mutex held across vaSyncSurface(). */
+    assert(!setenv("V4L2R_SYNC_UNLOCKED", "", 1));
+    assert(table.vaCreateContext(&va_ctx, cfg, 64, 48, 0, NULL, 0, &cid) ==
+           VA_STATUS_SUCCESS);
+    assert(V4L2R_CONTEXT(&drv, cid)->sync_unlocked);
+    assert(table.vaDestroyContext(&va_ctx, cid) == VA_STATUS_SUCCESS);
+
+    assert(!setenv("V4L2R_SYNC_UNLOCKED", "0", 1));
+    assert(v4l2r_CreateSurfaces2(&va_ctx, VA_RT_FORMAT_YUV420, 64, 48,
+                                 &sid, 1, NULL, 0) == VA_STATUS_SUCCESS);
+    assert(table.vaCreateContext(&va_ctx, cfg, 64, 48, 0, &sid, 1, &cid) ==
+           VA_STATUS_SUCCESS);
+    assert(!V4L2R_CONTEXT(&drv, cid)->sync_unlocked);
+    v4l2r_overlap_configure(true);
+    atomic_store(&model_gate_closed, true);
+    atomic_store(&model_gate_sync_waiting, false);
+    atomic_store(&model_gate_park_reader, false);
+    submit_single_frame(cid, sid, bytes0);
+    waiter = (struct sync_waiter_arg){ .sid = sid };
+    assert(pthread_create(&t_wait, NULL, sync_waiter_thread, &waiter) == 0);
+    while (!atomic_load(&model_gate_sync_waiting))
+        usleep(50);
+    assert(v4l2r_overlap_locked_active() == 1);
+    atomic_store(&model_gate_closed, false);
+    assert(pthread_join(t_wait, NULL) == 0);
+    assert(waiter.status == VA_STATUS_SUCCESS);
+    v4l2r_overlap_configure(false);
+    assert(table.vaDestroyContext(&va_ctx, cid) == VA_STATUS_SUCCESS);
+    assert(table.vaDestroySurfaces(&va_ctx, &sid, 1) == VA_STATUS_SUCCESS);
+    assert(!unsetenv("V4L2R_SYNC_UNLOCKED"));
+
+    /* 2. DestroyContext waits for a parked unlocked waiter without holding
+     * api_mutex, while rejecting duplicate DestroyContext, BeginPicture, and
+     * CreateBuffer, and preserving the completed frame for post-destroy read. */
+    assert(v4l2r_CreateSurfaces2(&va_ctx, VA_RT_FORMAT_YUV420, 64, 48,
+                                 &sid, 1, NULL, 0) == VA_STATUS_SUCCESS);
+    assert(table.vaCreateContext(&va_ctx, cfg, 64, 48, 0, &sid, 1, &cid) ==
+           VA_STATUS_SUCCESS);
+    atomic_store(&model_gate_closed, true);
+    atomic_store(&model_gate_sync_waiting, false);
+    atomic_store(&model_gate_park_reader, true);
+    submit_single_frame(cid, sid, bytes0);
+    waiter = (struct sync_waiter_arg){ .sid = sid };
+    assert(pthread_create(&t_wait, NULL, sync_waiter_thread, &waiter) == 0);
+    while (!atomic_load(&model_gate_sync_waiting))
+        usleep(50);
+    assert(table.vaDestroySurfaces(&va_ctx, &sid, 1) ==
+           VA_STATUS_ERROR_SURFACE_BUSY);
+    /* Let DestroyContext complete frame 0 and block in its waiter drain while
+     * the waiter stays parked inside poll(). */
+    atomic_store(&model_gate_closed, false);
+    destroyer = (struct destroy_ctx_arg){ .cid = cid };
+    assert(pthread_create(&t_destroy, NULL, destroy_ctx_thread, &destroyer) == 0);
+    for (;;) {
+        VABufferID probe;
+        VAStatus st = v4l2r_CreateBuffer(&va_ctx, cid, VASliceDataBufferType,
+                                         FRAME_BYTES, 1, bytes0, &probe);
+        if (st == VA_STATUS_ERROR_INVALID_CONTEXT)
+            break;
+        assert(st == VA_STATUS_SUCCESS);
+        assert(v4l2r_DestroyBuffer(&va_ctx, probe) == VA_STATUS_SUCCESS);
+        usleep(50);
+    }
+    /* Destroyer has dropped api_mutex while waiting for ctx->waiters == 0. */
+    assert(table.vaBeginPicture(&va_ctx, cid, sid) ==
+           VA_STATUS_ERROR_INVALID_CONTEXT);
+    assert(table.vaDestroyContext(&va_ctx, cid) ==
+           VA_STATUS_ERROR_INVALID_CONTEXT);
+    atomic_store(&model_gate_park_reader, false);
+    assert(pthread_join(t_wait, NULL) == 0);
+    assert(waiter.status == VA_STATUS_SUCCESS);
+    assert(pthread_join(t_destroy, NULL) == 0);
+    assert(destroyer.status == VA_STATUS_SUCCESS);
+    /* Surface survives DestroyContext with preserved frame 0 pixels. */
+    {
+        VAImageFormat fmt = { .fourcc = VA_FOURCC_NV12 };
+        VAImage img = { 0 };
+        void *data;
+        uint64_t hash = fnv1a64(bytes0, FRAME_BYTES);
+        size_t plane = 64 * 48 * 3 / 2;
+        unsigned char *expected = malloc(plane);
+        assert(expected);
+        frame_pattern(hash, expected, plane);
+        assert(v4l2r_CreateImage(&va_ctx, &fmt, 64, 48, &img) ==
+               VA_STATUS_SUCCESS);
+        assert(table.vaGetImage(&va_ctx, sid, 0, 0, 64, 48, img.image_id) ==
+               VA_STATUS_SUCCESS);
+        assert(v4l2r_MapBuffer(&va_ctx, img.buf, &data) == VA_STATUS_SUCCESS);
+        for (unsigned row = 0; row < 48 * 3 / 2; row++)
+            assert(!memcmp((const unsigned char *)data + (size_t)row * img.pitches[0],
+                           expected + (size_t)row * 64, 64));
+        assert(v4l2r_UnmapBuffer(&va_ctx, img.buf) == VA_STATUS_SUCCESS);
+        assert(v4l2r_DestroyImage(&va_ctx, img.image_id) == VA_STATUS_SUCCESS);
+        free(expected);
+    }
+    assert(table.vaDestroySurfaces(&va_ctx, &sid, 1) == VA_STATUS_SUCCESS);
+
+    /* 3. queue_gen: if another thread completes the waiter's frame and
+     * re-queues the same CAPTURE buffer for a later (still-held) frame while
+     * the waiter is unlocked, the waiter recognizes its own frame completed
+     * and returns immediately instead of hanging on the new frame. */
+    assert(v4l2r_CreateSurfaces2(&va_ctx, VA_RT_FORMAT_YUV420, 64, 48,
+                                 &sid, 1, NULL, 0) == VA_STATUS_SUCCESS);
+    assert(table.vaCreateContext(&va_ctx, cfg, 64, 48, 0, &sid, 1, &cid) ==
+           VA_STATUS_SUCCESS);
+    atomic_store(&model_gate_closed, true);
+    atomic_store(&model_gate_sync_waiting, false);
+    atomic_store(&model_gate_park_reader, true);
+    submit_single_frame(cid, sid, bytes0);
+    waiter = (struct sync_waiter_arg){ .sid = sid };
+    assert(pthread_create(&t_wait, NULL, sync_waiter_thread, &waiter) == 0);
+    while (!atomic_load(&model_gate_sync_waiting))
+        usleep(50);
+    /* Complete frame 0 on another thread, then immediately re-queue buffer 0
+     * with a held frame 1 before unparking the waiter. */
+    atomic_store(&model_gate_closed, false);
+    assert(table.vaSyncSurface(&va_ctx, sid) == VA_STATUS_SUCCESS);
+    atomic_store(&model_gate_closed, true);
+    submit_single_frame(cid, sid, bytes1);
+    atomic_store(&model_gate_park_reader, false);
+    assert(pthread_join(t_wait, NULL) == 0);
+    assert(waiter.status == VA_STATUS_SUCCESS);
+    /* Frame 1 is still held; release it and tear down cleanly. */
+    atomic_store(&model_gate_closed, false);
+    assert(table.vaDestroyContext(&va_ctx, cid) == VA_STATUS_SUCCESS);
+    assert(table.vaDestroySurfaces(&va_ctx, &sid, 1) == VA_STATUS_SUCCESS);
+
+    model_assert_idle();
+    driver_teardown();
+    puts("sync-unlocked lifecycle (opt-out, destroy drain, queue_gen): PASS");
+}
+
 int main(int argc, char **argv)
 {
     struct rlimit core = { 0, 0 };
@@ -2106,6 +2343,10 @@ int main(int argc, char **argv)
         check_overlap_counters();
         return 0;
     }
+    if (!strcmp(argv[1], "sync-unlocked-lifecycle") && argc == 2) {
+        check_sync_unlocked_lifecycle();
+        return 0;
+    }
 
     if (!strcmp(argv[1], "threads")) {
         schedule = SCHED_THREADS;
@@ -2119,6 +2360,8 @@ int main(int argc, char **argv)
         schedule = SCHED_OVERLAP;
     } else if (!strcmp(argv[1], "overlap-actor")) {
         schedule = SCHED_OVERLAP_ACTOR;
+    } else if (!strcmp(argv[1], "sync-unlocked")) {
+        schedule = SCHED_SYNC_UNLOCKED;
     } else {
         usage(argv[0]);
         return 2;
@@ -2171,6 +2414,8 @@ int main(int argc, char **argv)
     if (schedule == SCHED_OVERLAP || schedule == SCHED_OVERLAP_ACTOR) {
         rep.gate_stream = &rep.streams[0];
         rep.overlap_target = 8;
+    } else if (schedule == SCHED_SYNC_UNLOCKED) {
+        rep.gate_stream = &rep.streams[0];
     }
 
     printf("schedule %s streams=%u frames=%u reps=%u seed=%#llx\n",
@@ -2180,6 +2425,7 @@ int main(int argc, char **argv)
         uint64_t rep_seed = seed ^ (0x5bf03635ull ^ (uint64_t)r);
 
         rep.seed = splitmix64(&rep_seed);
+        rep.export_gate_sync = (r & 1) != 0;
         run_rep();
     }
 
