@@ -327,8 +327,14 @@ static int poll_capture_unlocked(struct v4l2r_context *ctx, uint64_t deadline)
 	int ret;
 
 	ctx->waiters++;
+	/* vaSyncSurface()/vaExportSurfaceHandle() run under api_mutex, which
+	 * vaBeginPicture() also takes: release it too, or the next frame still
+	 * cannot be submitted during the wait. Taken again before ctx->mutex. */
+	struct v4l2r_driver *api = v4l2r_api_drop(false);
 	pthread_mutex_unlock(&ctx->mutex);
 	ret = v4l2r_poll_until(fd, POLLIN, slice < deadline ? slice : deadline);
+	if (api)
+		v4l2r_api_retake(api);
 	pthread_mutex_lock(&ctx->mutex);
 	if (--ctx->waiters == 0)
 		pthread_cond_broadcast(&ctx->waiters_cond);
