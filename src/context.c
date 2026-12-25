@@ -1114,6 +1114,14 @@ VAStatus v4l2r_CreateContext(VADriverContextP va_ctx, VAConfigID config_id,
 	ctx->video_fd = -1;
 	ctx->media_fd = -1;
 	pthread_mutex_init(&ctx->mutex, NULL);
+	pthread_cond_init(&ctx->waiters_cond, NULL);
+	{
+		const char *unlocked = getenv("V4L2R_SYNC_UNLOCKED");
+
+		ctx->sync_unlocked = (unlocked && *unlocked) ?
+				     atoi(unlocked) > 0 :
+				     V4L2R_SYNC_UNLOCKED_DEFAULT;
+	}
 	for (unsigned int i = 0; i < V4L2R_OUTPUT_BUFFERS; i++)
 		ctx->output[i].request_fd = -1;
 	/* A failed QUERYBUF can leave a hole before the next kernel index.
@@ -1374,6 +1382,13 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
 		}
 	}
 
+	/* No thread may still poll this context's fd once STREAMOFF and
+	 * close() begin. */
+	pthread_mutex_lock(&ctx->mutex);
+	while (ctx->waiters)
+		pthread_cond_wait(&ctx->waiters_cond, &ctx->mutex);
+	pthread_mutex_unlock(&ctx->mutex);
+
 	if (ctx->video_fd >= 0 && (ctx->streaming || ctx->output_streaming)) {
 		type = ctx->output_format.type;
 		ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &type);
@@ -1412,6 +1427,7 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
 	if (ctx->codec && ctx->codec->uninit && ctx->codec_priv)
 		ctx->codec->uninit(ctx);
 	free(ctx->codec_priv);
+	pthread_cond_destroy(&ctx->waiters_cond);
 	pthread_mutex_destroy(&ctx->mutex);
 
 	pthread_mutex_lock(&drv->mutex);
