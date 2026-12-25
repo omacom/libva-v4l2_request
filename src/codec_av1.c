@@ -938,13 +938,23 @@ static VAStatus av1_end_picture(struct v4l2r_context *ctx)
 	codec->pend_valid = true;
 
 	/* Record the order hint now (later frames reference it while this one
-	 * is still held), and mark the surface as decoding with its owning
-	 * context so a read of it triggers the deferred submit before syncing. */
+	 * is still held), and mark the surface with its owning context. */
 	if (ctx->pic.target) {
 		ctx->pic.target->codec_tag = codec->va_pic.order_hint;
 		ctx->pic.target->ctx = ctx;
-		ctx->pic.target->status = VASurfaceRendering;
 	}
+
+	/* A decoder that does not read refresh_frame_flags gains nothing from
+	 * the hold. Holding costs it: when the client stops decoding ahead (a
+	 * full output queue), the held frame waits until the client reads it,
+	 * and the decoder runs dry in between. Submit it now. */
+	if (!ctx->av1_hold)
+		return av1_submit_pending(ctx, codec->pend_fallback);
+
+	/* Mark the held surface as rendering so a read triggers the deferred
+	 * submit before syncing (immediate submit sets this in queue_decode). */
+	if (ctx->pic.target)
+		ctx->pic.target->status = VASurfaceRendering;
 
 	return VA_STATUS_SUCCESS;
 }
