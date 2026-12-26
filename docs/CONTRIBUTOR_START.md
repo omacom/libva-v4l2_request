@@ -64,5 +64,3 @@ installation, suspend and boot testing retain their explicit authorization and
 recovery gates. Hardware evidence must retain the exact source/build identity,
 corpus lock, command/environment, guard run ID and fixed journal boundary. Keep
 original failures and unknowns; never reconstruct historical records as measurements.
-
-AI-assisted contribution planning; original source and contributor credits remain intact.

@@ -15,11 +15,12 @@ Keep backend quirks in their owning layer instead of working around kernel or cl
 
 ## Branching & local setup
 
-Branch from an up-to-date `avd-fixes` with one scoped change per PR:
+Branch from an up-to-date `avd-fixes` on `omacom/libva-v4l2_request` with one scoped change per PR. In a fork checkout, add the owning repository as `upstream` so you do not branch from a stale fork branch:
 
 ```sh
-git fetch origin avd-fixes
-git switch -c fix/my-topic origin/avd-fixes
+git remote add upstream https://github.com/omacom/libva-v4l2_request.git
+git fetch upstream avd-fixes
+git switch -c fix/my-topic upstream/avd-fixes
 ```
 
 ## Run the offline checks
