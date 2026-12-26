@@ -118,5 +118,5 @@ software negative tests rejected ten oracle mutations plus launch/exit/deadline/
 output/cancellation/descendant and invalid/short-input failures. This is
 maintainer self-review of remediation, not independent review or device output.
 
-[Normalized software evidence](concurrent-va-software-2026-09-18.json) records
+The historical 2026-09-18 normalized software evidence JSON (retained in git history) records
 media, helper and binary identities and the exact offline counts.

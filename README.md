@@ -7,8 +7,7 @@ decode video on the AVD hardware in Apple Silicon Macs.
 **This fork is not affiliated with or endorsed by the authors of the projects it is based on.**
 Please don't report problems with it to those projects; open an issue here instead.
 
-To set up hardware video decoding on an Omarchy Mac with this driver and the matching kernel
-driver patches, use [omarchy-m1-video](https://github.com/iconidentify/omarchy-m1-video).
+On Omarchy for Apple Silicon, this driver is packaged as `libva-v4l2_request-avd` in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) with runtime defaults in [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs) and kernel AVD support in [omacom/linux-aurora](https://github.com/omacom/linux-aurora). See [docs/architecture.md](docs/architecture.md) for the end-to-end pipeline and `src/` layout.
 
 The original documentation is in [README](README).
 
@@ -30,9 +29,7 @@ r11 baseline remains 144/147 and this is not a driver-only improvement.
 
 ## Development roadmap
 
-See the [roadmap and ticket index](docs/ROADMAP.md) for planned codec, reliability,
-client/display and release work across both repositories. Agents and contributors should
-read the [claim and execution workflow](docs/AGENT_WORKFLOW.md) before taking a ticket.
+See the [roadmap and ticket index](docs/ROADMAP.md) for planned codec, reliability, client/display, and release work. Agents and contributors should read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before starting work.
 
 ## Contributing and reporting
 
@@ -169,10 +166,7 @@ LIBVA_DRIVERS_PATH=$PWD/build/src LIBVA_DRIVER_NAME=v4l2_request mpv --hwdec=vaa
 
 ### Installing
 
-`meson install` copies only the driver module, `v4l2_request_drv_video.so`, into libva's
-driver directory. It does not touch the kernel, install kernel patches, or reboot anything;
-hardware/kernel setup on Apple Silicon is a separate step handled by
-[omarchy-m1-video](https://github.com/iconidentify/omarchy-m1-video).
+`meson install` copies only the driver module, `v4l2_request_drv_video.so`, into libva's driver directory. It does not touch the kernel, install kernel patches, or reboot anything. On Omarchy for Apple Silicon, install the packaged `libva-v4l2_request-avd` driver from [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) with runtime defaults in [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs) and kernel AVD support in [omacom/linux-aurora](https://github.com/omacom/linux-aurora); earlier standalone M1 scripts remain in the historical predecessor repo [iconidentify/omarchy-m1-video](https://github.com/iconidentify/omarchy-m1-video).
 
 ```sh
 meson setup build --prefix=/usr
