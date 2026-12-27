@@ -79,46 +79,47 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _has_allocator(sample):
+    allocator = sample.get('allocator')
+    return isinstance(allocator, dict) and all(key in allocator for key in ('allocated', 'arena', 'mmap'))
+
+
 def allocator_violations(baseline, sample, maximum):
     """A larger allocator arena is acceptable only with bounded live/cache use.
 
     mallinfo includes tcache chunks as allocated. It is not a driver ownership
     counter; preserve both these values and the stricter FD/dma-buf checks.
     """
-    old, new = baseline['allocator'], sample['allocator']
     mapped_growth = sample['mapped_bytes'] - baseline['mapped_bytes']
-    if 'allocated' not in old or 'allocated' not in new:
+    if not _has_allocator(baseline) or not _has_allocator(sample):
         return ['mapping growth has no allocator explanation'] if mapped_growth > 0 else []
+    old, new = baseline['allocator'], sample['allocator']
     violations = []
-    live_growth = new['allocated'] + new['mmap'] - old['allocated'] - old['mmap']
+    live_growth = (new['allocated'] + new['mmap']) - (old['allocated'] + old['mmap'])
     if live_growth > maximum:
         violations.append('allocator-accounted allocation growth exceeds {} bytes'.format(maximum))
-    arena_growth = max(0, new['arena'] - old['arena']) + max(0, new['mmap'] - old['mmap'])
-    if mapped_growth > arena_growth:
+    net_allocator_growth = max(0, (new['arena'] + new['mmap']) - (old['arena'] + old['mmap']))
+    if mapped_growth > net_allocator_growth:
         violations.append('mapping growth exceeds allocator arena accounting')
     return violations
 
 
-def allocator_limits(limits, samples):
-    """Let the mapped_bytes limit take the allocator's own arena growth.
-
-    mapped_bytes sums every range in /proc/PID/maps, so a brk heap that malloc
-    extends by a few pages counts as mapping growth even when nothing leaked.
-    The arena and mmap counters say how much of the growth is the allocator's;
-    allocator_violations still bounds live allocations, and FD, map count and
-    dma-buf limits are unchanged.
-    """
-    if not all('allocated' in s['allocator'] for s in samples):
-        return limits
-    old = samples[0]['allocator']
-    allowance = max(max(0, s['allocator']['arena'] - old['arena']) +
-                    max(0, s['allocator']['mmap'] - old['mmap']) for s in samples)
-    return dict(limits, mapped_bytes=limits['mapped_bytes'] + allowance)
-
-
 def checkpoint_violations(baseline, sample, limits):
-    current = sampler.summarize([baseline, sample], allocator_limits(limits, [baseline, sample]), acceptance=True)
+    current = sampler.summarize([baseline, sample], limits, acceptance=True)
     return current['violations'] + allocator_violations(baseline, sample, limits['heap_allocated_bytes'])
+
+
+def summarize_campaign(samples, limits):
+    summary = sampler.summarize(samples, limits, acceptance=True)
+    violations = list(summary['violations'])
+    if any(_has_allocator(s) for s in samples) and not all(_has_allocator(s) for s in samples):
+        violations.append('inconsistent allocator accounting across checkpoints')
+    for sample in samples[1:]:
+        violations.extend(allocator_violations(samples[0], sample, limits['heap_allocated_bytes']))
+    if violations:
+        summary['violations'] = list(dict.fromkeys(violations))
+        summary['passed'] = False
+    return summary
 
 
 def lines(process, deadline):
@@ -269,10 +270,8 @@ def campaign(args):
             elapsed = time.monotonic() - baseline_time if baseline_time else 0
             if rc or frames or len(samples) < 2 or (args.seconds and not stop_sent) or (not args.seconds and last_checkpoint != args.cycles):
                 raise ValueError('incomplete/nonzero campaign')
-            summary = sampler.summarize(samples, allocator_limits(limits, samples), acceptance=True)
-            summary['mapped_bytes_allocator_allowance'] = summary['limits']['mapped_bytes'] - limits['mapped_bytes']
-            summary['limits'] = limits
-            if all('allocated' in s['allocator'] for s in samples):
+            summary = summarize_campaign(samples, limits)
+            if all(_has_allocator(s) for s in samples):
                 summary['allocator_bytes'] = {key: {'initial': samples[0]['allocator'][key],
                     'minimum': min(s['allocator'][key] for s in samples),
                     'maximum': max(s['allocator'][key] for s in samples),
@@ -280,6 +279,8 @@ def campaign(args):
             summary.update(mode=args.mode, cycles=last_checkpoint, warmup_cycles=warmup, elapsed_seconds=elapsed,
                            sample_span_seconds=(samples[-1]['monotonic_ns'] - samples[0]['monotonic_ns']) / 1e9,
                            decoded_frames=result_count * 24, held_image_checks=held_count, returncode=rc)
+            if summary['violations']:
+                raise ValueError('; '.join(summary['violations']))
         except BaseException as exc:
             summary.update(type='summary', error=str(exc), cycles=last_checkpoint)
             raise

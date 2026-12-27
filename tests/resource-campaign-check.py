@@ -67,30 +67,44 @@ def main():
     assert module.allocator_violations(baseline, unknown, 200)
     # Measured on the ubuntu 26.04 x86_64 runner (software mode, so the driver
     # is not loaded): glibc extended the brk heap by 175 pages between two
-    # checkpoints and the arena grew by the same amount. That is not a leak.
+    # checkpoints and the arena grew by the same amount. That is not a leak,
+    # yet --max-mapped-growth-kib remains a hard ceiling even when explained.
     limits = {'fds': 0, 'maps': 0, 'mapped_bytes': 0, 'vmrss_kib': 4096, 'dmabuf_references': 0,
               'dmabuf_objects': 0, 'dmabuf_bytes': 0, 'heap_allocated_bytes': 64 * 1024}
 
-    def checkpoint(mapped, arena, allocated):
+    def checkpoint(mapped, arena, allocated, mmap=0):
         return {'fd_count': 4, 'map_count': 751, 'mapped_bytes': mapped, 'vmrss_kib': 50000,
                 'dmabuf': {'status': 'none'}, 'dmabuf_references': 0, 'dmabuf_objects': 0, 'dmabuf_bytes': 0,
-                'allocator': {'arena': arena, 'mmap': 0, 'allocated': allocated, 'free': 0, 'releasable': 0}}
+                'allocator': {'arena': arena, 'mmap': mmap, 'allocated': allocated, 'free': 0, 'releasable': 0}}
     start = checkpoint(198000640, 2650112, 370960)
-    assert not module.checkpoint_violations(start, checkpoint(198717440, 3366912, 373248), limits)
-    assert module.checkpoint_violations(start, checkpoint(198721536, 3366912, 373248), limits)
-    assert module.checkpoint_violations(start, checkpoint(198717440, 3366912, 436497), limits)
-    assert module.checkpoint_violations(start, dict(checkpoint(198717440, 3366912, 373248), fd_count=5), limits)
-    # Nonzero --max-mapped-growth-kib (as in hardware campaigns) must not weaken
-    # the allocator explanation check for unexplained mapping growth.
+    assert module.checkpoint_violations(start, checkpoint(198717440, 3366912, 373248), limits)
+    # The documented 4 MiB mapped-byte ceiling accepts allocator-matched growth
+    # up to 4 MiB, rejects growth beyond 4 MiB even when matched, and rejects
+    # unexplained mapping growth below the ceiling.
     nonzero_limits = dict(limits, mapped_bytes=4096 * 1024)
     assert not module.checkpoint_violations(start, checkpoint(198717440, 3366912, 373248), nonzero_limits)
+    assert not module.checkpoint_violations(start, checkpoint(198000640 + 4096 * 1024, 2650112 + 4096 * 1024, 370960), nonzero_limits)
+    assert module.checkpoint_violations(start, checkpoint(198000640 + 4096 * 1024 + 4096, 2650112 + 4096 * 1024 + 4096, 370960), nonzero_limits)
+    assert module.checkpoint_violations(start, checkpoint(198721536, 3366912, 373248), nonzero_limits)
     assert module.checkpoint_violations(start, checkpoint(198004736, 2650112, 370960), nonzero_limits)
+    assert module.checkpoint_violations(start, checkpoint(198717440, 3366912, 436497), nonzero_limits)
+    assert module.checkpoint_violations(start, dict(checkpoint(198717440, 3366912, 373248), fd_count=5), nonzero_limits)
+    # Shrinking arena or mmap cannot offset growth in the other counter to hide
+    # unexplained mapped bytes.
+    mmap_start = checkpoint(198000640, 2650112, 370960, mmap=4096)
+    assert module.checkpoint_violations(mmap_start, checkpoint(198004736, 2646016, 370960, mmap=8192), nonzero_limits)
+    assert module.checkpoint_violations(mmap_start, checkpoint(198004736, 2654208, 370960, mmap=0), nonzero_limits)
+    # Partial or mixed allocator accounting fails closed.
+    partial = dict(checkpoint(198004736, 2650112, 370960), allocator={'allocated': 370960})
+    assert module.checkpoint_violations(start, partial, nonzero_limits)
+    mixed = module.summarize_campaign([start, dict(checkpoint(198000640, 2650112, 370960), allocator={'status': 'unavailable'})], nonzero_limits)
+    assert not mixed['passed'] and 'inconsistent allocator accounting across checkpoints' in mixed['violations']
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         interrupt_wrapper_check(root)
         base = [sys.executable, str(HERE / 'resource-campaign.py')]
         subprocess.run(base + ['prepare', '--directory', str(root)], check=True, timeout=90)
-        run = base + ['run', '--directory', str(root), '--cycles', '4']
+        run = base + ['run', '--directory', str(root), '--cycles', '4', '--max-mapped-growth-kib', '4096']
         good = root / 'good.jsonl'
         subprocess.run(run + ['--output', str(good)], check=True, timeout=30)
         records = [json.loads(line) for line in good.read_text().splitlines()]
