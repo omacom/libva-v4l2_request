@@ -313,9 +313,15 @@ jobs:
           json.dump(keep, open('build-sa/compile_commands_src.json', 'w'))
           print('cppcheck scope: %d driver translation units' % len(keep))
           PY
+          va_includedir="$(pkg-config --variable=includedir libva)"
+          va_version_header="$va_includedir/va/va_version.h"
+          if [ -z "$va_includedir" ] || [ ! -r "$va_version_header" ]; then
+            echo "ERROR: libva va_version.h not found or unreadable: '$va_version_header'" >&2
+            exit 1
+          fi
           cppcheck --project=build-sa/compile_commands_src.json \
             --enable=warning --inline-suppr --suppress=missingIncludeSystem \
-            --include="$(pkg-config --variable=includedir libva)/va/va_version.h" \
+            --include="$va_version_header" \
             --error-exitcode=1 -j 2
 
   corpus:
