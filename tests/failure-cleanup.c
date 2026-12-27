@@ -42,6 +42,7 @@ static int capture_flags, capture_bad_index = -1, output_bad_index = -1;
 static int poll_error, poll_error_count, poll_timeouts;
 static short poll_events;
 static const char *operations[LIMIT];
+static const char *querycap_driver;
 static struct VADriverContext va;
 static struct VADriverVTable table;
 static struct v4l2r_driver *drv;
@@ -254,6 +255,8 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     if (request == VIDIOC_QUERYCAP) {
         struct v4l2_capability *c = arg;
         c->capabilities = single_plane ? V4L2_CAP_VIDEO_M2M : V4L2_CAP_VIDEO_M2M_MPLANE;
+        if (querycap_driver)
+            snprintf((char *)c->driver, sizeof(c->driver), "%s", querycap_driver);
         return 0;
     }
     if (request == VIDIOC_ENUM_FMT) {
@@ -971,6 +974,36 @@ int main(int argc, char **argv)
         inject(VIDIOC_EXPBUF, -1, 1, EIO);
         v4l2r_convert_kick(ctx, 0); assert(injected == 1);
         failed_surface(sid);
+    } else if (!strcmp(test, "av1-hold-config")) {
+        const struct {
+            const char *driver;
+            const char *env;
+            bool expect_avd;
+            bool expect_hold;
+        } cases[] = {
+            { "avd",     NULL, true,  false },
+            { "avd",     "",   true,  false },
+            { "avd",     "1",  true,  true  },
+            { "avd",     "0",  true,  false },
+            { "generic", NULL, false, true  },
+            { "generic", "",   false, true  },
+            { "generic", "0",  false, false },
+            { "generic", "1",  false, true  },
+        };
+        for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            querycap_driver = cases[i].driver;
+            if (cases[i].env)
+                assert(!setenv("V4L2R_AV1_HOLD", cases[i].env, 1));
+            else
+                assert(!unsetenv("V4L2R_AV1_HOLD"));
+            VAContextID c = context();
+            struct v4l2r_context *vc = V4L2R_CONTEXT(drv, c);
+            assert(vc && vc->is_avd == cases[i].expect_avd &&
+                   vc->av1_hold == cases[i].expect_hold);
+            assert(table.vaDestroyContext(&va, c) == VA_STATUS_SUCCESS);
+        }
+        querycap_driver = NULL;
+        assert(!unsetenv("V4L2R_AV1_HOLD"));
     } else { assert(!"unknown case"); }
     teardown(); return 0;
 }

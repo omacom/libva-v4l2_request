@@ -1161,6 +1161,14 @@ VAStatus v4l2r_CreateContext(VADriverContextP va_ctx, VAConfigID config_id,
 		if (ioctl(ctx->video_fd, VIDIOC_QUERYCAP, &capability) < 0)
 			goto next;
 		ctx->is_avd = !strcmp((const char *)capability.driver, "avd");
+		{
+			const char *hold = getenv("V4L2R_AV1_HOLD");
+
+			/* The AVD picks a picture's inherited CDFs from the named
+			 * reference slot's timestamp and never reads
+			 * refresh_frame_flags, so it has no use for the hold. */
+			ctx->av1_hold = (hold && *hold) ? atoi(hold) > 0 : !ctx->is_avd;
+		}
 
 		capabilities = (capability.capabilities & V4L2_CAP_DEVICE_CAPS) ?
 			       capability.device_caps : capability.capabilities;

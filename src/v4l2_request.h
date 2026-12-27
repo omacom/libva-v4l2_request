@@ -401,6 +401,9 @@ struct v4l2r_context {
 	int video_fd;
 	int media_fd;
 	bool is_avd;
+	/* AV1: hold each frame until the next one's references are known
+	 * (V4L2R_AV1_HOLD, default on unless the decoder is the AVD). */
+	bool av1_hold;
 
 	unsigned int picture_width;
 	unsigned int picture_height;

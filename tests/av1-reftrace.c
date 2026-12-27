@@ -160,6 +160,7 @@ static void setup(void)
     ctx->codec_priv = &codec;
     ctx->bit_depth = 8;
     ctx->is_avd = true;
+    ctx->av1_hold = true; /* The cases below test the hold; "nohold*" clears it. */
     ctx->video_fd = 100;
     ctx->media_fd = -1;
     ctx->streaming = true;
@@ -419,6 +420,54 @@ int main(int argc, char **argv)
         log_reset();
         fclose(sink);
         printf("PASS %s trace=%s primary-reference admission and queue boundary\n", argv[1], argv[2]);
+        return 0;
+    }
+    if (!strcmp(argv[1], "nohold")) {
+        ctx->av1_hold = false;
+        picture(0, 0, 0);
+        assert(assemble() == VA_STATUS_SUCCESS);
+        assert(requests_queued == 1 && log_count == 1 && !codec.pend_valid);
+        assert(V4L2R_SURFACE(&drv, sid[0])->status == VASurfaceRendering);
+        picture(1, 1, 4);
+        for (unsigned int i = 0; i < 8; i++)
+            pic.ref_frame_map[i] = sid[0];
+        pic.primary_ref_frame = 0;
+        assert(assemble() == VA_STATUS_SUCCESS);
+        assert(requests_queued == 2 && log_count == 2 && !codec.pend_valid);
+        assert(frame(1)->reference_frame_ts[0] == 1000);
+        assert(av1_flush(ctx, NULL) == VA_STATUS_SUCCESS && requests_queued == 2);
+        for (unsigned int n = 0; n < 2; n++)
+            assert(fifo_cap[n] == n && log_[n].request_fd == 200 + (int)n);
+        snapshot(argv[3]);
+        fflush(stderr);
+        rewind(sink);
+        text[fread(text, 1, sizeof(text) - 1, sink)] = 0;
+        if (!enabled) assert(!strstr(text, "AV1 job"));
+        else assert(strstr(text, "job=1 target=") && strstr(text, "job=2 target="));
+        teardown();
+        log_reset();
+        fclose(sink);
+        printf("PASS nohold trace=%s each picture submitted at EndPicture\n", argv[2]);
+        return 0;
+    }
+    if (!strcmp(argv[1], "nohold-failure")) {
+        ctx->av1_hold = false;
+        fail_set_controls = true;
+        picture(0, 0, 0);
+        assert(assemble() == VA_STATUS_ERROR_OPERATION_FAILED);
+        assert(!requests_queued && !log_count && !codec.pend_valid);
+        assert(V4L2R_SURFACE(&drv, sid[0])->status == VASurfaceReady);
+        fail_set_controls = false;
+        snapshot(argv[3]);
+        fflush(stderr);
+        rewind(sink);
+        text[fread(text, 1, sizeof(text) - 1, sink)] = 0;
+        if (!enabled) assert(!strstr(text, "AV1 job"));
+        else assert(strstr(text, "job=1 target=") && strstr(text, "status="));
+        teardown();
+        log_reset();
+        fclose(sink);
+        printf("PASS nohold-failure trace=%s failed immediate submit stays clean\n", argv[2]);
         return 0;
     }
     picture(0, 0, 0);
