@@ -588,7 +588,8 @@ static inline void v4l2r_overlap_scope_exit(const struct v4l2r_overlap_scope *sc
 struct v4l2r_dimensions {
 	uint32_t min_width, min_height, max_width, max_height;
 };
-/* Pinned AVD kernel VP9 contract; these are not allocation alignment steps. */
+/* Pinned AVD kernel VP9 floor (64) and ENOTTY fallback ceiling (4096);
+ * these are not allocation alignment steps. */
 #define V4L2R_AVD_VP9_MIN_DIMENSION 64u
 #define V4L2R_AVD_VP9_MAX_DIMENSION 4096u
 bool v4l2r_context_dimensions(struct v4l2r_context *ctx,

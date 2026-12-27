@@ -164,15 +164,20 @@ int main(int argc, char **argv)
     const char *test = argv[1];
     if (!strcmp(test, "avd") || !strcmp(test, "avd-missing")) {
         avd = true;
-        range(1, 65536, 1); /* Deliberately lying minimum and maximum. */
+        range(1, 8192, 1); /* A lying minimum; the 8K maximum is trusted. */
         sizes[0].type = V4L2_FRMSIZE_TYPE_CONTINUOUS;
         if (!strcmp(test, "avd-missing")) enum_error = ENOTTY;
-        attributes(64, 4096);
+        unsigned int max = enum_error ? 4096 : 8192; /* 4096: no enumeration */
+        attributes(64, max);
         create(8, 8, false); create(63, 64, false); create(64, 63, false);
         create(64, 64, true); create(66, 66, true);
         create(4096, 4096, true);
-        create(4097, 64, false); create(64, 4097, false);
+        create(max + 1, 64, false); create(64, max + 1, false);
         if (!enum_error) {
+            create(7680, 4320, true); create(8192, 8192, true);
+            range(1, 4096, 1); /* A 4K kernel still caps at 4096. */
+            attributes(64, 4096);
+            create(4096, 4096, true); create(4097, 64, false);
             range(64, 2048, 1); /* Preserve a narrower advertised contract. */
             attributes(64, 2048);
             create(2048, 2048, true); create(2049, 64, false);
@@ -242,6 +247,10 @@ int main(int argc, char **argv)
         picture_dimensions(8, 64, false); picture_dimensions(64, 8, false);
         picture_dimensions(4097, 64, false); picture_dimensions(64, 4097, false);
         picture_dimensions(64, 64, true); picture_dimensions(66, 66, true);
+        range(1, 8192, 1); /* An 8K kernel admits 8K VP9 pictures while keeping the 64px floor. */
+        picture_dimensions(63, 64, false); picture_dimensions(64, 63, false);
+        picture_dimensions(7680, 4320, true); picture_dimensions(8192, 8192, true);
+        picture_dimensions(8193, 64, false); picture_dimensions(64, 8193, false);
         avd = false;
         picture_dimensions(8, 8, true);
     } else if (!strcmp(test, "picture-narrow") || !strcmp(test, "picture-narrow-generic")) {
