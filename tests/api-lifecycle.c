@@ -17,11 +17,20 @@ static struct v4l2r_driver *drv;
 static struct VADriverVTable table;
 static unsigned int renders, submissions;
 static unsigned int flushes;
+static struct v4l2r_surface *held;
+static VAStatus submit_status;
 
 static VAStatus flush(struct v4l2r_context *ctx, struct v4l2r_surface *surface)
 {
-    (void)ctx; (void)surface;
     flushes++;
+    if (held && (!surface || surface == held)) {
+        assert(held->ctx == ctx && held->capture_index < 0);
+        if (submit_status != VA_STATUS_SUCCESS)
+            return submit_status;
+        memset(held->backing->map[0], 0x8d, held->backing->plane_size[0]);
+        held->status = VASurfaceReady;
+        held = NULL;
+    }
     return VA_STATUS_SUCCESS;
 }
 
@@ -305,6 +314,46 @@ int main(int argc, char **argv)
         assert(table.vaDestroySurfaces(&va, &sid, 1) == VA_STATUS_ERROR_SURFACE_BUSY);
         assert(v4l2r_DestroyImage(&va, two.image_id) == VA_STATUS_SUCCESS);
         assert(table.vaDestroySurfaces(&va, list, 2) == VA_STATUS_SUCCESS);
+    } else if (!strncmp(test, "deferred-", 9)) {
+        /* A final AV1 EndPicture can precede the target's first CAPTURE
+         * binding. Context destruction can win the race with hwdownload. */
+        struct v4l2r_context *ctx = V4L2R_CONTEXT(drv, a);
+        struct v4l2r_surface *target = V4L2R_SURFACE(drv, sid);
+        VAStatus expected = VA_STATUS_SUCCESS;
+        backing(sid);
+        picture(a, sid, bid);
+        held = target;
+        held->status = VASurfaceRendering;
+        ctx->streaming = strcmp(test, "deferred-single") != 0;
+        if (!strcmp(test, "deferred-failure"))
+            submit_status = expected = VA_STATUS_ERROR_DECODING_ERROR;
+        if (!strcmp(test, "deferred-failed-context")) {
+            ctx->failed = true;
+            expected = VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+        if (!strcmp(test, "deferred-abandoned")) {
+            VASurfaceID other = surface();
+            assert(table.vaBeginPicture(&va, a, other) == VA_STATUS_SUCCESS);
+        }
+        assert(table.vaDestroyContext(&va, b) == VA_STATUS_SUCCESS);
+        assert(!flushes && held == target);
+        assert(table.vaDestroyContext(&va, a) == VA_STATUS_SUCCESS);
+        assert(flushes == (unsigned int)(strcmp(test, "deferred-failed-context") != 0));
+        assert(!target->ctx && target->capture_index < 0);
+        assert(table.vaSyncSurface(&va, sid) == expected);
+        if (expected == VA_STATUS_SUCCESS) {
+            assert(!held);
+            VAImage image;
+            assert(table.vaDeriveImage(&va, sid, &image) == VA_STATUS_SUCCESS);
+            void *map;
+            assert(v4l2r_MapBuffer(&va, image.buf, &map) == VA_STATUS_SUCCESS);
+            for (unsigned i = 0; i < image.data_size; i++)
+                assert(((unsigned char *)map)[i] == 0x8d);
+            assert(v4l2r_UnmapBuffer(&va, image.buf) == VA_STATUS_SUCCESS);
+            assert(v4l2r_DestroyImage(&va, image.image_id) == VA_STATUS_SUCCESS);
+        } else {
+            assert(((unsigned char *)target->backing->map[0])[0] == 0x42);
+        }
     } else if (!strcmp(test, "context-abort-reuse")) {
         backing(sid);
         assert(table.vaBeginPicture(&va, a, sid) == VA_STATUS_SUCCESS);

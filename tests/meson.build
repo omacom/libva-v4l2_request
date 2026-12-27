@@ -150,6 +150,8 @@ foreach case : ['surface-duplicates', 'surface-parameters', 'surface-null-output
                 'buffer-null-output', 'buffer-null-map', 'buffer-context',
                 'buffer-owner', 'buffer-recycled-context', 'image-buffer-lifetime',
                 'image-derived-null', 'image-query-null', 'context-abort-reuse',
+                'deferred-last', 'deferred-single', 'deferred-failure',
+                'deferred-abandoned', 'deferred-failed-context',
                 'context-isolation', 'surface-active-access', 'image-surface-lifetime',
                 'vpp-source-lifetime']
   test('api-' + case, api_lifecycle, args: [case], timeout: 10)
@@ -389,6 +391,7 @@ if conf.get('HAVE_V4L2_CTRL_AV1') == 1
          args: [gate, 'off', meson.current_build_dir() / ('av1-' + gate)], timeout: 15)
   endforeach
   foreach case : ['basic', 'default', 'default-missing', 'default-foreign', 'failure',
+                  'deferred-destroy', 'deferred-first', 'deferred-failure',
                   'required-missing', 'required-foreign', 'required-failed', 'required-detached',
                   'primary-bounds', 'slot-bounds', 'valid-primary', 'key-default',
                   'intra-default', 'resilient-default', 'none-default']

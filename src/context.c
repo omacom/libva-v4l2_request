@@ -1326,6 +1326,47 @@ static void preserve_capture(struct v4l2r_context *ctx, unsigned int index)
 	surface->backing = backing;
 }
 
+/*
+ * AV1 EndPicture can defer a complete frame until the next reference
+ * map. Its first CAPTURE binding and even STREAMON happen at submission,
+ * so a walk of the capture pool alone can miss the last frame. The
+ * filter thread may still read that surface after DestroyContext.
+ *
+ * api_mutex excludes picture updates and surface destruction. Protect
+ * the handle table from parallel allocations, but never hold drv->mutex
+ * across a codec call (which may itself look up a reference surface).
+ */
+static void flush_unbound_surfaces(struct v4l2r_context *ctx,
+				   struct v4l2r_surface *abandoned)
+{
+	struct v4l2r_driver *drv = ctx->drv;
+	struct v4l2r_surface *s;
+	unsigned int iter = 0;
+
+	if (!ctx->codec || !ctx->codec->flush)
+		return;
+
+	pthread_mutex_lock(&drv->mutex);
+	while ((s = v4l2r_handles_next(&drv->surfaces, &iter, NULL))) {
+		VAStatus status;
+
+		if (s->ctx != ctx || s == abandoned || s->capture_index >= 0 ||
+		    s->status != VASurfaceRendering)
+			continue;
+
+		pthread_mutex_unlock(&drv->mutex);
+		status = ctx->failed ? VA_STATUS_ERROR_OPERATION_FAILED :
+			 v4l2r_flush_surface(s);
+		if (status != VA_STATUS_SUCCESS) {
+			if (s->decode_status == VA_STATUS_SUCCESS)
+				s->decode_status = status;
+			s->status = VASurfaceReady;
+		}
+		pthread_mutex_lock(&drv->mutex);
+	}
+	pthread_mutex_unlock(&drv->mutex);
+}
+
 VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
 {
 	struct v4l2r_driver *drv = v4l2r_driver(va_ctx);
@@ -1347,6 +1388,8 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
 			ctx->picture_status : VA_STATUS_ERROR_OPERATION_FAILED;
 		abandoned->status = VASurfaceReady;
 	}
+
+	flush_unbound_surfaces(ctx, abandoned);
 
 	/* Finish the last frames before STREAMOFF cancels the queue. The VA
 	 * surfaces may still be downloaded after this context goes away. Keep
