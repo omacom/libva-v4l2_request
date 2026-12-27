@@ -102,7 +102,7 @@ claim for untested converter hardware. Application pointers must reference valid
 memory; arbitrary dangling pointers supplied by the caller are outside libva's
 handle-validation contract.
 
-The [M1 regression record](api-lifetime-validation-2026-09-16.json) identifies
+The historical 2026-09-16 M1 regression record (retained in git history) identifies
 the tested source tree and driver binary, commands, guards and exact pass-set
 digests. All 864 generated hardware frames match, including shared contexts and
 early export. Full-suite passing sets are unchanged: HEVC 144/147, AVC 73/135,

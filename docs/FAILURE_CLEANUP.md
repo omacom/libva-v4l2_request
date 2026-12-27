@@ -8,7 +8,7 @@ waits retry within a monotonic deadline. A timeout does not recover a kernel.
 Issue: [#35](https://github.com/iconidentify/libva-v4l2_request/issues/35).
 Implementation: [PR #68](https://github.com/iconidentify/libva-v4l2_request/pull/68).
 Source/device provenance, per-operation injection results, hardware comparisons
-and artifact hashes: [validation record](failure-cleanup-validation-2026-09-16.json).
+and artifact hashes are preserved in the 2026-09-16 validation record in git history.
 This extends the [API lifetime contract](API_LIFETIME.md).
 
 ## Before and after

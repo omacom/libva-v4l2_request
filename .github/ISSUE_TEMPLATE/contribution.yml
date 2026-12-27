@@ -3,7 +3,7 @@ description: Define an independently reviewable task for a human or coding agent
 body:
 - type: markdown
   attributes:
-    value: 'Read CONTRIBUTING.md and the live shared workflow first. Link an existing parent instead of duplicating a claimed task. This form grants no hardware/system permission and sets no readiness label. Suspected vulnerabilities follow [SECURITY.md](https://github.com/iconidentify/libva-v4l2_request/blob/avd-fixes/SECURITY.md).'
+    value: 'Read CONTRIBUTING.md and AGENTS.md first. Link any related issue instead of duplicating active work. This form grants no hardware/system permission and sets no readiness label. Suspected vulnerabilities follow [SECURITY.md](https://github.com/omacom/libva-v4l2_request/blob/avd-fixes/SECURITY.md).'
 - type: textarea
   id: outcome
   attributes:
@@ -39,6 +39,6 @@ body:
   id: coordination
   attributes:
     label: Ownership and review
-    description: Identify overlapping claims/files and requested reviewer expertise. Follow the unique-session claim protocol before work. Describe AI assistance and preserve imported credits; do not invent a reviewer commitment.
+    description: Identify overlapping files and requested reviewer expertise. Preserve imported credits and omit AI attribution; do not invent a reviewer commitment.
   validations:
     required: true

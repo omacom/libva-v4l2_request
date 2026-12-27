@@ -7,13 +7,13 @@ VA display remains alive. It does not prove that a kernel releases video buffers
 that firmware remains healthy, or that RSS has a universal platform-independent
 limit.
 
-The [2026-09-17 M1 acceptance](resource-churn-2026-09-17/README.md) records fresh
+The historical 2026-09-17 M1 acceptance record (retained in git history) records fresh
 normal and early-export 1,000-cycle campaigns and an uninterrupted
 3600.168-second early-export soak (16,298 measured lifecycles),
 followed by intentional-client-exit/recovery checks and exact selected-build codec
 pass-set preservation. Completed acceptance campaigns satisfy the unchanged resource bounds;
 the report retains actual ranges rather than assuming every curve is flat.
-The [earlier evidence](resource-churn-2026-09-16/README.md) preserves both aborted
+The earlier 2026-09-16 evidence (retained in git history) preserves both aborted
 soaks and calibration failures as failed/incomplete runs. This qualifies the fixed
 M1 workload, not browser rendering, concurrent API use, other resolutions or boot
 stability; the installed driver package is unchanged.

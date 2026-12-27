@@ -1,7 +1,6 @@
 # Codec expansion feasibility decision — 16 September 2026
 
-This source investigation completes the inventory proposed in
-[the research plan](plans/issue-33-codec-feasibility.md), for
+This source investigation completes the codec-feasibility research plan (retained in git history) for
 [issue #33](https://github.com/iconidentify/libva-v4l2_request/issues/33).
 It changes no advertised profile, support tier or hardware qualification.
 Original planning: David Fano. Inventory and review: AI-assisted maintainer work.

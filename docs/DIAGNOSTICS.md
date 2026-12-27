@@ -117,7 +117,7 @@ the same stream, and those are not redacted by the driver.
 
 ## M1 regression evidence
 
-The [16 September validation record](diagnostics-validation-2026-09-16.json)
+The historical 16 September validation record (retained in git history)
 identifies the tested driver, guard window, full-suite denominators, exact r11
 pass sets and generated normal/early-export comparisons with JSON diagnostics.
 It retains the known failures: in particular, FM1_FT_E refuses a software frame
