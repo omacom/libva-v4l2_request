@@ -111,6 +111,7 @@ VAStatus v4l2r_DestroySurfaces(VADriverContextP va_ctx, VASurfaceID *surface_lis
 		pthread_mutex_lock(&drv->mutex);
 		struct v4l2r_surface *surface = V4L2R_SURFACE(drv, surface_list[i]);
 		bool image_busy = surface && surface->image_refs;
+		bool sync_busy = surface && surface->sync_waiters;
 		/* VPP retains its input between RenderPicture and EndPicture.
 		 * That source need not belong to the VPP context itself. */
 		bool vpp_busy = false;
@@ -126,7 +127,7 @@ VAStatus v4l2r_DestroySurfaces(VADriverContextP va_ctx, VASurfaceID *surface_lis
 		pthread_mutex_unlock(&drv->mutex);
 		if (!surface)
 			return VA_STATUS_ERROR_INVALID_SURFACE;
-		if (image_busy || vpp_busy)
+		if (image_busy || sync_busy || vpp_busy)
 			return VA_STATUS_ERROR_SURFACE_BUSY;
 		if (surface->ctx && surface->ctx->in_picture &&
 		    surface->ctx->pic.target == surface)
@@ -169,7 +170,10 @@ VAStatus v4l2r_SyncSurface(VADriverContextP va_ctx, VASurfaceID render_target)
 	if (!surface)
 		return VA_STATUS_ERROR_INVALID_SURFACE;
 
-	return v4l2r_surface_ready(surface);
+	v4l2r_api_drop_ok = true;
+	VAStatus status = v4l2r_surface_ready(surface);
+	v4l2r_api_drop_ok = false;
+	return status;
 }
 
 VAStatus v4l2r_QuerySurfaceStatus(VADriverContextP va_ctx,
@@ -314,6 +318,10 @@ VAStatus v4l2r_QuerySurfaceAttributes(VADriverContextP va_ctx, VAConfigID config
 VAStatus v4l2r_surface_ready(struct v4l2r_surface *surface)
 {
 	VAStatus status;
+	/* Only the CAPTURE wait below may release api_mutex, never the flush. */
+	bool drop_api = v4l2r_api_drop_ok;
+
+	v4l2r_api_drop_ok = false;
 
 	/* BeginPicture reserves the target before there is a queued request to
 	 * wait on. Reading/exporting it now would expose old or partial pixels. */
@@ -329,7 +337,11 @@ VAStatus v4l2r_surface_ready(struct v4l2r_surface *surface)
 		return surface->decode_status;
 
 	uint64_t t0 = v4l2r_now_ns();
+	surface->sync_waiters++;
+	v4l2r_api_drop_ok = drop_api;
 	status = v4l2r_sync_capture(surface->ctx, surface->capture_index);
+	v4l2r_api_drop_ok = false;
+	surface->sync_waiters--;
 	v4l2r_trace("export sync (surface 0x%08x buf #%d): %.2f ms\n",
 		    surface->id, surface->capture_index,
 		    (v4l2r_now_ns() - t0) / 1e6);
@@ -1020,7 +1032,9 @@ VAStatus v4l2r_ExportSurfaceHandle(VADriverContextP va_ctx, VASurfaceID surface_
 	 * conversion) to finish so a consumer that does not vaSyncSurface()
 	 * itself (e.g. --vo=dmabuf-wayland) cannot read a partially decoded
 	 * frame. No-op for unbound or already-idle surfaces. */
+	v4l2r_api_drop_ok = true;
 	status = v4l2r_surface_ready(surface);
+	v4l2r_api_drop_ok = false;
 	if (status != VA_STATUS_SUCCESS)
 		return status;
 

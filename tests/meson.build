@@ -187,6 +187,10 @@ test('concurrent-overlap-late-2', concurrent_stress,
      args: ['overlap-late', '2', '6', '10', '73204115'], timeout: 120)
 test('concurrent-overlap-counters', concurrent_stress,
      args: ['overlap-counters'], timeout: 30)
+test('concurrent-sync-unlocked-2', concurrent_stress,
+     args: ['sync-unlocked', '2', '6', '10', '73204115'], timeout: 120)
+test('concurrent-sync-unlocked-lifecycle', concurrent_stress,
+     args: ['sync-unlocked-lifecycle'], timeout: 30)
 
 picture = executable('picture', 'picture.c', driver_sources,
   c_args: ['-UNDEBUG'],

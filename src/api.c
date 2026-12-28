@@ -12,6 +12,10 @@
  */
 #include "v4l2_request.h"
 
+_Thread_local struct v4l2r_driver *v4l2r_api_holder;
+_Thread_local bool v4l2r_api_drop_ok;
+static _Thread_local bool api_drop_had_overlap;
+
 #define LOCKED(name, params, args) \
 static VAStatus locked_##name params \
 { \
@@ -20,11 +24,13 @@ static VAStatus locked_##name params \
 					    memory_order_relaxed); \
 	VAStatus result; \
 	pthread_mutex_lock(&drv->api_mutex); \
+	v4l2r_api_holder = drv; \
 	if (overlap) \
 		v4l2r_overlap_locked_enter(); \
 	result = v4l2r_##name args; \
 	if (overlap) \
 		v4l2r_overlap_locked_exit(); \
+	v4l2r_api_holder = NULL; \
 	pthread_mutex_unlock(&drv->api_mutex); \
 	return result; \
 }
@@ -169,4 +175,36 @@ struct v4l2r_overlap_stats v4l2r_overlap_snapshot(void)
 unsigned v4l2r_overlap_locked_active(void)
 {
 	return atomic_load(&overlap_locked_active);
+}
+
+/* --- api_mutex released across a CAPTURE wait ---
+ *
+ * Only a wait in vaSyncSurface()/vaExportSurfaceHandle() (v4l2r_api_drop_ok)
+ * and the DestroyContext drain of such waiters release it. The waiter keeps
+ * its context alive through ctx->waiters (and its surface through
+ * surface->sync_waiters) and takes api_mutex again before ctx->mutex, the
+ * usual order. The overlap counters see the wait as outside the locked
+ * section, which it is. */
+struct v4l2r_driver *v4l2r_api_drop(bool any)
+{
+	struct v4l2r_driver *drv = v4l2r_api_holder;
+
+	if (!drv || (!any && !v4l2r_api_drop_ok))
+		return NULL;
+	api_drop_had_overlap = overlap_locked_depth > 0;
+	if (api_drop_had_overlap)
+		v4l2r_overlap_locked_exit();
+	v4l2r_api_holder = NULL;
+	pthread_mutex_unlock(&drv->api_mutex);
+	return drv;
+}
+
+void v4l2r_api_retake(struct v4l2r_driver *drv)
+{
+	pthread_mutex_lock(&drv->api_mutex);
+	v4l2r_api_holder = drv;
+	if (api_drop_had_overlap) {
+		api_drop_had_overlap = false;
+		v4l2r_overlap_locked_enter();
+	}
 }

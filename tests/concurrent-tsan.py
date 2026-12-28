@@ -86,11 +86,12 @@ def main():
         for schedule in ['threads 1 12 3 1', 'threads 2 12 3 2', 'threads 4 12 3 4',
                          'teardown 2 12 3 812734691', 'teardown 4 12 3 812734691', 'failure 4 12 3 3372110043',
                          'overlap 2 6 3 73204115', 'overlap-actor 2 6 3 1946285037',
-                         'overlap-late 2 6 3 73204115', 'overlap-counters']:
+                         'overlap-late 2 6 3 73204115', 'overlap-counters',
+                         'sync-unlocked 2 6 4 73204115', 'sync-unlocked-lifecycle']:
             print('tsan-schedule: ' + schedule, flush=True)
             subprocess.run([str(build / 'tests/concurrent-stress')] + schedule.split(), env=env,
                            check=True, timeout=90, stdout=subprocess.DEVNULL)
-    print('concurrent-tsan: EXECUTED and PASSED (9 schedules x 3 repetitions plus counter oracle)')
+    print('concurrent-tsan: EXECUTED and PASSED (10 schedules x 3-4 repetitions plus counter/lifecycle oracles)')
     return 0
 
 if __name__ == '__main__':

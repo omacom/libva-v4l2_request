@@ -44,9 +44,12 @@ VAStatus v4l2r_CreateBuffer(VADriverContextP va_ctx, VAContextID context_id,
 
 	pthread_mutex_lock(&drv->mutex);
 	/* Image storage is allocated internally, independently of a context. */
-	if (type != VAImageBufferType && !V4L2R_CONTEXT(drv, context_id)) {
-		pthread_mutex_unlock(&drv->mutex);
-		return VA_STATUS_ERROR_INVALID_CONTEXT;
+	if (type != VAImageBufferType) {
+		struct v4l2r_context *ctx = V4L2R_CONTEXT(drv, context_id);
+		if (!ctx || ctx->destroying) {
+			pthread_mutex_unlock(&drv->mutex);
+			return VA_STATUS_ERROR_INVALID_CONTEXT;
+		}
 	}
 	id = v4l2r_handles_alloc(&drv->buffers, sizeof(*buffer));
 	buffer = V4L2R_BUFFER(drv, id);
