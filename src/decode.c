@@ -185,7 +185,7 @@ static int queue_buffer(struct v4l2r_context *ctx, struct v4l2_buffer *buffer)
 		return -errno;
 
 	if (V4L2_TYPE_IS_OUTPUT(buffer->type)) {
-		ctx->queued_output |= 1u << buffer->index;
+		ctx->queued_output |= UINT64_C(1) << buffer->index;
 		v4l2r_trace("QBUF OUTPUT  #%u -> CAPTURE #%d (request %d)\n",
 			  buffer->index, (int)buffer->timestamp.tv_usec - 1,
 			  buffer->request_fd);
@@ -253,10 +253,11 @@ static int dequeue_buffer(struct v4l2r_context *ctx, enum v4l2_buf_type type)
 
 	if (V4L2_TYPE_IS_OUTPUT(type)) {
 		/* Grown OUTPUT buffers get new kernel indices beyond the ring's
-		 * four slots; the bitmasks support indices 0..31. */
-		if (buffer.index >= 32 || !(ctx->queued_output & (1u << buffer.index)))
+		 * initial slots; the 64-bit bitmasks support V4L2R_MAX_OUTPUT_BUFFERS. */
+		if (buffer.index >= V4L2R_MAX_OUTPUT_BUFFERS ||
+		    !(ctx->queued_output & (UINT64_C(1) << buffer.index)))
 			return -ERANGE;
-		ctx->queued_output &= ~(1u << buffer.index);
+		ctx->queued_output &= ~(UINT64_C(1) << buffer.index);
 		v4l2r_trace("DQBUF OUTPUT  #%u (bitstream consumed)\n",
 			  buffer.index);
 	} else {
@@ -452,7 +453,7 @@ static struct v4l2r_output_buffer *next_output(struct v4l2r_context *ctx)
 			goto fail;
 	}
 
-	while (ctx->queued_output & (1u << output->index)) {
+	while (ctx->queued_output & (UINT64_C(1) << output->index)) {
 		ret = v4l2r_poll_until(ctx->video_fd, POLLOUT, deadline);
 		if (ret < 0)
 			goto fail;
@@ -484,7 +485,7 @@ fail:
 static int wait_on_request(struct v4l2r_context *ctx,
 			   struct v4l2r_output_buffer *output)
 {
-	if (ctx->queued_request & (1u << output->index)) {
+	if (ctx->queued_request & (UINT64_C(1) << output->index)) {
 		int ret = v4l2r_poll_one(output->request_fd, POLLPRI,
 					 V4L2R_POLL_TIMEOUT_MS);
 		if (ret < 0) {
@@ -495,7 +496,7 @@ static int wait_on_request(struct v4l2r_context *ctx,
 				   output->request_fd);
 			return ret;
 		}
-		ctx->queued_request &= ~(1u << output->index);
+		ctx->queued_request &= ~(UINT64_C(1) << output->index);
 	}
 
 	if (ioctl(output->request_fd, MEDIA_REQUEST_IOC_REINIT) < 0) {
@@ -507,7 +508,7 @@ static int wait_on_request(struct v4l2r_context *ctx,
 		return ret;
 	}
 
-	ctx->queued_request &= ~(1u << output->index);
+	ctx->queued_request &= ~(UINT64_C(1) << output->index);
 
 	return 0;
 }
@@ -680,7 +681,7 @@ static VAStatus queue_decode(struct v4l2r_context *ctx,
 		goto fail;
 	}
 
-	ctx->queued_request |= 1u << output->index;
+	ctx->queued_request |= UINT64_C(1) << output->index;
 	target->status = VASurfaceRendering;
 
 	pthread_mutex_unlock(&ctx->mutex);
@@ -693,7 +694,7 @@ fail:
 		if (ioctl(output->request_fd, MEDIA_REQUEST_IOC_REINIT) < 0)
 			v4l2r_context_fail(ctx);
 		else
-			ctx->queued_output &= ~(1u << output->index);
+			ctx->queued_output &= ~(UINT64_C(1) << output->index);
 	}
 	/* CAPTURE has no request binding to undo. It may also contain an
 	 * earlier slice. New work must not consume that failed destination. */
