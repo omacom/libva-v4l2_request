@@ -658,8 +658,17 @@ static bool backing_matches_capture(const struct v4l2r_context *ctx,
 	if (backing->pixelformat != v4l2r_format_pixelformat(fmt) ||
 	    backing->width != v4l2r_format_width(fmt) ||
 	    backing->height != v4l2r_format_height(fmt) ||
-	    backing->pitch != v4l2r_format_bytesperline(fmt))
+	    backing->pitch != v4l2r_format_bytesperline(fmt)) {
+		v4l2r_diag(ctx, V4L2R_DIAG_LEVEL_WARNING, V4L2R_DIAG_CLIENT,
+			   "backing-match", 0,
+			   "backing %.4s %ux%u pitch %u, the CAPTURE format %.4s %ux%u pitch %u",
+			   (const char *)&backing->pixelformat,
+			   backing->width, backing->height, backing->pitch,
+			   (const char *)&(uint32_t){v4l2r_format_pixelformat(fmt)},
+			   v4l2r_format_width(fmt), v4l2r_format_height(fmt),
+			   v4l2r_format_bytesperline(fmt));
 		return false;
+	}
 
 	/* Say which check failed: the callers only print the layout above. */
 	if (backing->nb_planes != nb_planes) {
