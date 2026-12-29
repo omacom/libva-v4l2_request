@@ -439,6 +439,7 @@ static void setup(void)
     drv->decoders[0].pixelformats[0] = V4L2_PIX_FMT_H264;
     strcpy(drv->converter.video_path, "model-converter");
     drv->converter_probed = drv->has_converter = true;
+    drv->encoder_probed = true;
     drv->converter.nb_pixelformats = 2;
     drv->converter.pixelformats[0] = V4L2_PIX_FMT_NV12;
     drv->converter.pixelformats[1] = V4L2_PIX_FMT_NV16;

@@ -378,6 +378,21 @@ test('h264-syntax-probe', python3, args: files('h264-syntax-probe-test.py'), tim
 test('concurrency-hardware-evidence', python3,
      args: [files('../docs/concurrency-2026-09-18/verify.py'), '--self-test'], timeout: 30)
 
+encode_test = executable('encode', 'encode.c', driver_sources,
+  c_args: ['-UNDEBUG'],
+  include_directories: [root_inc, include_directories('../src')],
+  dependencies: [libva_dep, libdrm_dep, threads_dep],
+  link_args: ['-Wl,--wrap=ioctl', '-Wl,--wrap=poll', '-Wl,--wrap=__poll_chk',
+              '-Wl,--wrap=open', '-Wl,--wrap=close',
+              '-Wl,--wrap=mmap', '-Wl,--wrap=munmap',
+              '-Wl,--wrap=open64', '-Wl,--wrap=__open_2', '-Wl,--wrap=__open64_2',
+              '-Wl,--wrap=mmap64'])
+foreach case : ['discovery-profiles', 'dimensions', 'h264-job', 'hevc-job',
+                'hw-frame', 'buffer-safety', 'pitch-mismatch',
+                'reconfig-settings', 'ctrl-errors', 'queue-errors']
+  test('encode-' + case, encode_test, args: [case], timeout: 15)
+endforeach
+
 if conf.get('HAVE_V4L2_CTRL_AV1') == 1
   av1_reftrace = executable('av1-reftrace', 'av1-reftrace.c', driver_sources,
     c_args: ['-UNDEBUG'],

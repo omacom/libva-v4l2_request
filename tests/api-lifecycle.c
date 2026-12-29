@@ -117,6 +117,7 @@ int main(int argc, char **argv)
     assert(!v4l2r_handles_init(&drv->buffers, V4L2R_ID_OFFSET_BUFFER));
     assert(!v4l2r_handles_init(&drv->images, V4L2R_ID_OFFSET_IMAGE));
     drv->converter_probed = drv->has_converter = true;
+    drv->encoder_probed = true;
     v4l2r_lock_surface_api(&table);
     VAContextID a = context(), b = context();
     VASurfaceID sid = surface();

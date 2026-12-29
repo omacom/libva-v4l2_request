@@ -184,6 +184,40 @@ VAStatus v4l2r_config_dimensions(struct v4l2r_driver *drv,
 				const struct v4l2r_config *config,
 				struct v4l2r_dimensions *bounds)
 {
+	if (config->entrypoint == VAEntrypointEncSlice) {
+		uint32_t max_w = v4l2r_encoder_attribute(config->profile,
+							 VAConfigAttribMaxPictureWidth);
+		uint32_t max_h = v4l2r_encoder_attribute(config->profile,
+							 VAConfigAttribMaxPictureHeight);
+		uint32_t coded = config->profile == VAProfileHEVCMain ?
+				 V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
+		struct v4l2r_dimensions candidate = {0};
+		char path[sizeof(drv->encoder.video_path)];
+		int fd;
+
+		if (!v4l2r_encoder_supports(drv, config->profile))
+			return VA_STATUS_ERROR_OPERATION_FAILED;
+		*bounds = (struct v4l2r_dimensions){1, 1, max_w, max_h};
+		pthread_mutex_lock(&drv->mutex);
+		snprintf(path, sizeof(path), "%s", drv->encoder.video_path);
+		pthread_mutex_unlock(&drv->mutex);
+		fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+		if (fd >= 0) {
+			if (query_dimensions(fd, coded, false, 0, 0, &candidate)) {
+				bounds->min_width = candidate.min_width;
+				bounds->min_height = candidate.min_height;
+				if (candidate.max_width < bounds->max_width)
+					bounds->max_width = candidate.max_width;
+				if (candidate.max_height < bounds->max_height)
+					bounds->max_height = candidate.max_height;
+			}
+			close(fd);
+		}
+		if (bounds->min_width > bounds->max_width ||
+		    bounds->min_height > bounds->max_height)
+			return VA_STATUS_ERROR_OPERATION_FAILED;
+		return VA_STATUS_SUCCESS;
+	}
 	*bounds = (struct v4l2r_dimensions){1, 1, 65536, 65536};
 	if (!config->codec) /* Video processing has no coded-format contract. */
 		return VA_STATUS_SUCCESS;
@@ -1124,6 +1158,14 @@ VAStatus v4l2r_CreateContext(VADriverContextP va_ctx, VAConfigID config_id,
 
 	/* Video processing contexts drive the format converter instead of a
 	 * decoder: no codec, no decoder device, no queues. */
+	if (config->entrypoint == VAEntrypointEncSlice) {
+		status = v4l2r_enc_create(ctx, config);
+		if (status != VA_STATUS_SUCCESS)
+			goto fail;
+
+		*context_id = id;
+		return VA_STATUS_SUCCESS;
+	}
 	if (!ctx->codec) {
 		status = v4l2r_vpp_create(ctx);
 		if (status != VA_STATUS_SUCCESS)
@@ -1385,6 +1427,7 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
 
 	v4l2r_convert_destroy(ctx);
 	v4l2r_vpp_destroy(ctx);
+	v4l2r_enc_destroy(ctx);
 
 	for (unsigned int i = 0; i < V4L2R_OUTPUT_BUFFERS; i++)
 		output_buffer_cleanup(ctx, &ctx->output[i]);
@@ -1462,6 +1505,27 @@ VAStatus v4l2r_BeginPicture(VADriverContextP va_ctx, VAContextID context_id,
 			   render_target);
 		return VA_STATUS_ERROR_INVALID_SURFACE;
 	}
+	if (ctx->enc) {
+		/* Encoding reads the input surface rather than taking over its
+		 * storage, so decoder and VPP surfaces can be encoded directly
+		 * while keeping their original context ownership. */
+		if (surface->ctx && surface->ctx->in_picture &&
+		    surface->ctx->pic.target == surface) {
+			v4l2r_diag(ctx, V4L2R_DIAG_LEVEL_DEBUG, V4L2R_DIAG_CLIENT,
+				   "begin-picture", 0,
+				   "encode input 0x%08x is an active render target",
+				   render_target);
+			return VA_STATUS_ERROR_SURFACE_BUSY;
+		}
+		ctx->picture_status = VA_STATUS_SUCCESS;
+		status = v4l2r_enc_begin_picture(ctx, surface);
+		if (status != VA_STATUS_SUCCESS) {
+			ctx->in_picture = false;
+			ctx->pic = (struct v4l2r_picture){0};
+			return status;
+		}
+		return VA_STATUS_SUCCESS;
+	}
 	if (surface->ctx && surface->ctx != ctx) {
 		v4l2r_diag(ctx, V4L2R_DIAG_LEVEL_DEBUG, V4L2R_DIAG_CLIENT,
 			   "begin-picture", 0,
@@ -1525,7 +1589,8 @@ VAStatus v4l2r_RenderPicture(VADriverContextP va_ctx, VAContextID context_id,
 			return ctx->picture_status;
 		}
 
-		status = ctx->vpp ? v4l2r_vpp_render_buffer(ctx, buffer) :
+		status = ctx->enc ? v4l2r_enc_render_buffer(ctx, buffer) :
+			 ctx->vpp ? v4l2r_vpp_render_buffer(ctx, buffer) :
 			 ctx->codec->render_buffer(ctx, buffer);
 		if (status != VA_STATUS_SUCCESS) {
 			ctx->picture_status = status;
@@ -1553,7 +1618,8 @@ VAStatus v4l2r_EndPicture(VADriverContextP va_ctx, VAContextID context_id)
 
 	status = ctx->picture_status;
 	if (status == VA_STATUS_SUCCESS)
-		status = ctx->vpp ? v4l2r_vpp_end_picture(ctx) :
+		status = ctx->enc ? v4l2r_enc_end_picture(ctx) :
+			 ctx->vpp ? v4l2r_vpp_end_picture(ctx) :
 			 ctx->codec->end_picture(ctx);
 	if (status != VA_STATUS_SUCCESS && ctx->pic.target) {
 		ctx->pic.target->decode_status = status;

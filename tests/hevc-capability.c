@@ -33,6 +33,7 @@ static void driver_init(bool hevc_10bit)
     assert(!v4l2r_handles_init(&drv.surfaces, V4L2R_ID_OFFSET_SURFACE));
     drv.nb_decoders = 1;
     drv.converter_probed = true;
+    drv.encoder_probed = true;
     drv.decoders[0].pixelformats[0] = V4L2_PIX_FMT_HEVC_SLICE;
     drv.decoders[0].nb_pixelformats = 1;
     drv.decoders[0].hevc_10bit = hevc_10bit;
