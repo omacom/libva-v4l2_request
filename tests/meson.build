@@ -39,7 +39,8 @@ foreach case : ['control', 'capture-queue', 'request-queue', 'dequeue-error', 'p
                 'dequeue-index', 'converter-index', 'converter-source-index',
                 'converter-stale-ready', 'converter-eintr', 'converter-eagain',
                 'converter-source-eagain', 'sweep-export-probes', 'sweep-vpp-stride',
-                'rollback-error', 'poll-interrupt-deadline']
+                'rollback-error', 'poll-interrupt-deadline', 'import-copy',
+                'import-late-export', 'plain-first-memory']
   test('failure-' + case, failure_cleanup, args: [case], timeout: 15)
 endforeach
 foreach case : ['normal', 'early-export', 'held-image']
@@ -93,7 +94,7 @@ if conf.get('HAVE_V4L2_CTRL_HEVC') == 1
     include_directories: [root_inc, include_directories('../src')],
     dependencies: [libva_dep, libdrm_dep, threads_dep],
     link_args: ['-Wl,--wrap=ioctl'])
-  foreach case : ['profiles', 'picture']
+  foreach case : ['profiles', 'picture', 'import']
     test('hevc-capability-' + case, hevc_capability, args: [case], timeout: 30)
   endforeach
   # Opt-in reference-control trace (issue #84, docs/HEVC_REFTRACE.md): every

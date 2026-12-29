@@ -275,6 +275,24 @@ struct v4l2r_surface_backing {
 	void *map[VIDEO_MAX_PLANES];
 };
 
+/*
+ * Client memory imported with vaCreateSurfaces2() as a DRM PRIME NV12
+ * buffer. AVD CAPTURE buffers need more space than a plain NV12
+ * allocation, so the decode still goes to driver memory and EndPicture
+ * copies the finished frame here (v4l2r_surface_import_copy()).
+ */
+struct v4l2r_surface_import {
+	unsigned int nb_objects;
+	int fd[4];
+	size_t size[4];
+	void *map[4];
+	unsigned int object[2];		/* object holding the Y and UV planes */
+	uint32_t offset[2];
+	uint32_t pitch[2];
+	uint32_t width;
+	uint32_t height;
+};
+
 struct v4l2r_surface {
 	struct v4l2r_context *ctx;	/* context the surface is bound to */
 	VASurfaceID id;			/* own VA id, for logging/tracing */
@@ -290,6 +308,8 @@ struct v4l2r_surface {
 	/* Derived images pin their source surface; protected by drv->mutex. */
 	unsigned int image_refs;
 	struct v4l2r_surface_backing *backing;
+	/* Client memory the decoded frame is copied to, or NULL. */
+	struct v4l2r_surface_import *import;
 	/* A finished decode still needs (or is undergoing) format conversion
 	 * into the backing. Protected by ctx->mutex. */
 	bool convert_pending;
@@ -312,6 +332,10 @@ struct v4l2r_frame_view {
 	int dmabuf_fd[VIDEO_MAX_PLANES];	/* borrowed, do not close */
 	void *map[VIDEO_MAX_PLANES];		/* valid when maps requested */
 };
+
+/* Copy a finished decode into the surface's imported client memory. */
+VAStatus v4l2r_surface_import_copy(struct v4l2r_driver *drv,
+				   struct v4l2r_surface *surface);
 
 /* Allocate standalone backing sized like the surface itself. */
 VAStatus v4l2r_surface_alloc_backing(struct v4l2r_driver *drv,
