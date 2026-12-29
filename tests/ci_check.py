@@ -215,6 +215,38 @@ def check_permissions(text, problems):
                         " found: %s" % (granted or "nothing"))
 
 
+def check_containers(text, problems):
+    """Verify both inline 'container: <image>' and mapping-form 'container:\\n  image: <image>'."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        match = re.match(r"^(\s*)container:(.*)$", line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        inline = match.group(2).strip()
+        if inline:
+            if not CONTAINER_PIN.match(inline):
+                problems.append("container image '%s' is not pinned by a sha256 "
+                                "digest" % inline)
+            continue
+        image = None
+        for sub in lines[i + 1:]:
+            stripped = sub.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            sub_indent = len(sub) - len(sub.lstrip(" "))
+            if sub_indent <= indent:
+                break
+            im = re.match(r"^\s*image:\s*(\S+)\s*$", sub)
+            if im:
+                image = im.group(1)
+        if not image:
+            problems.append("container block has no 'image:' field")
+        elif not CONTAINER_PIN.match(image):
+            problems.append("container image '%s' is not pinned by a sha256 "
+                            "digest" % image)
+
+
 def audit(text, path="<workflow>"):
     """Return wiring and safety problems for the workflow text (strict)."""
     problems = []
@@ -246,10 +278,7 @@ def audit(text, path="<workflow>"):
                             "repin to a release with a supported runtime" %
                             (pin, entry["runtime"], entry["reviewed"],
                              sorted(SUPPORTED_RUNTIMES)))
-    for match in re.finditer(r"^\s*container:\s*(\S+)\s*$", text, re.M):
-        if not CONTAINER_PIN.match(match.group(1)):
-            problems.append("container image '%s' is not pinned by a sha256 "
-                            "digest" % match.group(1))
+    check_containers(text, problems)
     for match in re.finditer(r"^\s*runs-on:\s*(.+?)\s*$", text, re.M):
         label = match.group(1)
         if label == "${{ matrix.os }}":
@@ -408,6 +437,38 @@ def run_fixtures():
 
     expect("unpinned action reference is flagged", mutable_action(),
            must_fail=True, contains="pinned")
+
+    def pinned_container_mapping():
+        text = FIXTURE_WORKFLOW.replace(
+            "  build-test:\n    runs-on: ubuntu-latest",
+            "  build-test:\n    runs-on: ubuntu-latest\n    container:\n"
+            "      image: ubuntu:20.04@sha256:" + "a" * 64 + "\n"
+            "      options: --privileged")
+        return audit(text)
+
+    expect("digest-pinned mapping-form container image passes",
+           pinned_container_mapping())
+
+    def unpinned_container_mapping():
+        text = FIXTURE_WORKFLOW.replace(
+            "  build-test:\n    runs-on: ubuntu-latest",
+            "  build-test:\n    runs-on: ubuntu-latest\n    container:\n"
+            "      image: ubuntu:20.04\n"
+            "      options: --privileged")
+        return [p for p in audit(text) if "container image" in p]
+
+    expect("unpinned mapping-form container image is flagged",
+           unpinned_container_mapping(), must_fail=True, contains="sha256")
+
+    def missing_container_image():
+        text = FIXTURE_WORKFLOW.replace(
+            "  build-test:\n    runs-on: ubuntu-latest",
+            "  build-test:\n    runs-on: ubuntu-latest\n    container:\n"
+            "      options: --privileged")
+        return [p for p in audit(text) if "container block" in p]
+
+    expect("mapping-form container without image is flagged",
+           missing_container_image(), must_fail=True, contains="image:")
 
     def fail_fast_matrix():
         text = FIXTURE_WORKFLOW.replace(
