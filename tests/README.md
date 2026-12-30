@@ -81,8 +81,7 @@ the writer's real output. There are
 The count-overflow case injects the boundary into codec state rather than
 allocating billions of real slices; it is an arithmetic regression, not proof of a practical
 malicious-video exploit.
-Four VP9 cases cover malformed/incomplete headers, failed-submission state rollback, colour-range
-inheritance, missing/cross-context references and 24,000 deterministic parser inputs. These join
+Six VP9 cases cover malformed/incomplete headers, failed-submission state rollback, colour-range inheritance, missing/cross-context references, coded dimension mismatches, separate render dimensions and 24,000 deterministic parser inputs. These join
 the H.264 and HEVC inputs for 72,000 generated inputs across three registered parser cases.
 Those generated inputs are smoke coverage, not independent tests. Coverage-guided
 no-device fuzzing (issue #22) lives in `fuzz-h264`, `fuzz-hevc`, `fuzz-vp9` and
