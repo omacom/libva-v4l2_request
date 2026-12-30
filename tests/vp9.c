@@ -49,7 +49,8 @@ static void bits(unsigned int v, unsigned int n)
 }
 
 /* 0: key; 1: inter/reference size; 2: inter/explicit size; 3: intra-only. */
-static void header_kind(unsigned int kind, bool full_range, bool update, unsigned int profile)
+static void header_size(unsigned int kind, bool full_range, bool update, unsigned int profile,
+                        unsigned int width, unsigned int height)
 {
     bool inter = kind != 0, intra = kind == 3;
     memset(data, 0, sizeof(data)); memset(&pic, 0, sizeof(pic)); pos = 0;
@@ -78,7 +79,7 @@ static void header_kind(unsigned int kind, bool full_range, bool update, unsigne
         }
         if (intra) bits(1, 8); /* refresh frame flags */
         frame_size_pos = pos;
-        bits(63, 16); bits(63, 16); bits(0, 1);
+        bits(63, 16); bits(63, 16);
     } else {
         bits(1, 8); /* refresh frame flags */
         bits(0, 12); /* three reference indices/sign biases */
@@ -89,7 +90,13 @@ static void header_kind(unsigned int kind, bool full_range, bool update, unsigne
         } else {
             bits(1, 1); /* size from first reference */
         }
-        bits(0, 1); /* render size unchanged */
+    }
+    bits(width != 0, 1); /* render_and_frame_size_different */
+    if (width) {
+        bits(width - 1, 16);
+        bits(height - 1, 16);
+    }
+    if (inter && !intra) {
         bits(0, 1); bits(1, 1); /* MV precision, switchable filter */
     }
     bits(0, 1); bits(1, 1); bits(0, 2); /* refresh, parallel, context */
@@ -116,6 +123,11 @@ static void header_kind(unsigned int kind, bool full_range, bool update, unsigne
     pic.frame_header_length_in_bytes = (pos + 7) / 8;
     pic.first_partition_size = 2;
     size = pic.frame_header_length_in_bytes + 3; /* two zero header bytes + tile */
+}
+
+static void header_kind(unsigned int kind, bool full_range, bool update, unsigned int profile)
+{
+    header_size(kind, full_range, update, profile, 0, 0);
 }
 
 static void header(bool inter, bool full_range, bool update, unsigned int profile)
@@ -322,6 +334,27 @@ static void dimension_mismatch(void)
     }
 }
 
+static void render_size(void)
+{
+    /* Width and height are signalled independently of the coded 64x64.
+     * Finish each sequence with no override to catch stale render sizes. */
+    const unsigned int sizes[][2] = { {97, 41}, {1, 65536}, {65536, 1}, {0, 0} };
+    for (unsigned int kind = 0; kind < 4; kind++) {
+        for (unsigned int profile = 0; profile <= 2; profile += 2) {
+            for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+                unsigned int w = sizes[i][0], h = sizes[i][1];
+                begin(); header_size(kind, false, false, profile, w, h);
+                assert(picture() == VA_STATUS_SUCCESS && render() == VA_STATUS_SUCCESS);
+                assert(vp9_end_picture(&ctx) == VA_STATUS_SUCCESS && submitted == 1);
+                assert(submitted_frame.frame_width_minus_1 == 63);
+                assert(submitted_frame.frame_height_minus_1 == 63);
+                assert(submitted_frame.render_width_minus_1 == (w ? w - 1 : 63));
+                assert(submitted_frame.render_height_minus_1 == (h ? h - 1 : 63));
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     struct rlimit core = {0, 0};
@@ -340,6 +373,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "parser")) parser_inputs();
     else if (!strcmp(argv[1], "references")) references();
     else if (!strcmp(argv[1], "dimensions")) dimension_mismatch();
+    else if (!strcmp(argv[1], "render-size")) render_size();
     else assert(!"unknown case");
     v4l2r_handles_destroy(&drv.surfaces);
     pthread_mutex_destroy(&drv.mutex);

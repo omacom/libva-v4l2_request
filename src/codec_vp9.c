@@ -116,6 +116,8 @@ static bool vp9_bool_valid(const struct vp9_bool *b)
 /* --- codec state --- */
 
 struct vp9_frame_header {
+	uint16_t render_width_minus_1;
+	uint16_t render_height_minus_1;
 	uint8_t bit_depth;
 	bool keyframe;
 	bool intra_only;
@@ -216,13 +218,16 @@ static void vp9_parse_frame_size(struct v4l2r_bits *b,
 		b->error = true;
 }
 
-static void vp9_parse_frame_and_render_size(struct v4l2r_bits *b,
-					  const VADecPictureParameterBufferVP9 *pic)
+static void vp9_parse_render_size(struct v4l2r_bits *b, struct vp9_context *codec)
 {
-	vp9_parse_frame_size(b, pic);
-	if (v4l2r_bits_bit(b)) {		/* render_and_frame_size_different */
-		v4l2r_bits_read(b, 16);
-		v4l2r_bits_read(b, 16);
+	/* VP9 6.2.4. Keep the minus-one representation for the full 16-bit
+	 * range. Render dimensions do not change the coded buffer size. */
+	if (v4l2r_bits_bit(b)) {
+		codec->hdr.render_width_minus_1 = v4l2r_bits_read(b, 16);
+		codec->hdr.render_height_minus_1 = v4l2r_bits_read(b, 16);
+	} else {
+		codec->hdr.render_width_minus_1 = codec->va_pic.frame_width - 1;
+		codec->hdr.render_height_minus_1 = codec->va_pic.frame_height - 1;
 	}
 }
 
@@ -257,7 +262,8 @@ static void vp9_parse_uncompressed_header(struct vp9_context *codec,
 		if (v4l2r_bits_read(b, 24) != 0x498342)
 			return;
 		vp9_parse_color_config(b, hdr, profile);
-		vp9_parse_frame_and_render_size(b, &codec->va_pic);
+		vp9_parse_frame_size(b, &codec->va_pic);
+		vp9_parse_render_size(b, codec);
 	} else {
 		if (!show_frame)
 			hdr->intra_only = v4l2r_bits_bit(b);
@@ -273,7 +279,8 @@ static void vp9_parse_uncompressed_header(struct vp9_context *codec,
 			else
 				hdr->color_range_full = false;
 			v4l2r_bits_read(b, 8);	/* refresh_frame_flags */
-			vp9_parse_frame_and_render_size(b, &codec->va_pic);
+			vp9_parse_frame_size(b, &codec->va_pic);
+			vp9_parse_render_size(b, codec);
 		} else {
 			v4l2r_bits_read(b, 8);	/* refresh_frame_flags */
 
@@ -287,13 +294,9 @@ static void vp9_parse_uncompressed_header(struct vp9_context *codec,
 				bool found = false;
 				for (int i = 0; i < 3 && !found; i++)
 					found = v4l2r_bits_bit(b);
-				if (!found) {
+				if (!found)
 					vp9_parse_frame_size(b, &codec->va_pic);
-				}
-				if (v4l2r_bits_bit(b)) {
-					v4l2r_bits_read(b, 16);
-					v4l2r_bits_read(b, 16);
-				}
+				vp9_parse_render_size(b, codec);
 			}
 
 			hdr->allow_high_precision_mv = v4l2r_bits_bit(b);
@@ -663,8 +666,8 @@ static bool vp9_fill_frame(struct v4l2r_context *ctx)
 		.uncompressed_header_size = pic->frame_header_length_in_bytes,
 		.frame_width_minus_1 = pic->frame_width - 1,
 		.frame_height_minus_1 = pic->frame_height - 1,
-		.render_width_minus_1 = pic->frame_width - 1,
-		.render_height_minus_1 = pic->frame_height - 1,
+		.render_width_minus_1 = hdr->render_width_minus_1,
+		.render_height_minus_1 = hdr->render_height_minus_1,
 		.reset_frame_context = pic->pic_fields.bits.reset_frame_context > 0 ?
 				       pic->pic_fields.bits.reset_frame_context - 1 : 0,
 		.frame_context_idx = pic->pic_fields.bits.frame_context_idx,
